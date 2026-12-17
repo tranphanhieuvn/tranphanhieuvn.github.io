@@ -31,6 +31,7 @@ let db = null;
 let auth = null;
 let currentUser = null;
 let isCurrentUserAdmin = false;
+let lastAppliedUserEmail = "";
 
 function isAdminEmail(email) {
   return ADMIN_EMAILS.includes(String(email || "").trim().toLowerCase());
@@ -96,6 +97,7 @@ const els = {
   btnTriggerLandslide: document.getElementById("btn-trigger-landslide"),
   btnToggleVoice: document.getElementById("btn-toggle-voice"),
   btnTestVoice: document.getElementById("btn-test-voice"),
+  voiceWarningNotice: document.getElementById("voice-warning-notice"),
   btnLogout: document.getElementById("btn-logout"),
   popup: document.getElementById("popup-alert"),
   cardWater: document.getElementById("card-water"),
@@ -112,6 +114,15 @@ const els = {
   valDist: document.getElementById("val-dist"),
   valMode: document.getElementById("val-mode"),
   valMoving: document.getElementById("val-moving"),
+  btnModeManual: document.getElementById("btn-mode-manual"),
+  btnModeAuto: document.getElementById("btn-mode-auto"),
+  btnAutoPatrol: document.getElementById("btn-auto-patrol"),
+  btnEmergencyStop: document.getElementById("btn-emergency-stop"),
+  autoPatrolStatus: document.getElementById("auto-patrol-status"),
+  inputAutoScript: document.getElementById("input-auto-script"),
+  btnScriptStart: document.getElementById("btn-script-start"),
+  btnScriptStop: document.getElementById("btn-script-stop"),
+  autoScriptStatus: document.getElementById("auto-script-status"),
   lastCmd: document.getElementById("last-cmd-label"),
   logTbody: document.getElementById("log-tbody"),
   btnToggleDemo: document.getElementById("btn-toggle-demo"),
@@ -222,21 +233,83 @@ function showPopup(msg) {
   popupTimeout = setTimeout(() => els.popup.classList.remove("show"), 4000);
 }
 
-// ===================== 4b. CẢNH BÁO GIỌNG NÓI TIẾNG VIỆT (WEB SPEECH API) =====================
+// ===================== 4b. VIỆT HÓA TRẠNG THÁI & GIỌNG NÓI (WEB SPEECH API) =====================
 const VOICE_COOLDOWN_MS = 10000;
 const MSG_DANGER_VOICE = "Cảnh báo khẩn cấp! Phát hiện nguy hiểm. Đề nghị mọi người nhanh chóng sơ tán đến nơi an toàn!";
+const MSG_WATER_VOICE = "Cảnh báo khẩn cấp! Mực nước đang dâng cao, phát hiện ngập nước. Đề nghị mọi người nhanh chóng sơ tán đến nơi an toàn!";
+const MSG_FLOOD_VOICE = "Cảnh báo ngập nước! Khu vực đang bị ngập úng nguy hiểm. Đề nghị mọi người di chuyển đến nơi an toàn!";
 const MSG_PERSON_VOICE = "Chào bạn, khu vực này đang có nguy cơ sạt lở, vui lòng sơ tán nhanh";
 const MSG_LANDSLIDE_VOICE = "Cảnh báo sạt lở! Phát hiện nguy cơ sạt lở đất khẩn cấp. Đề nghị mọi người nhanh chóng sơ tán đến nơi an toàn!";
+const MSG_COLLAPSE_VOICE = "Cảnh báo sập gầm! Phát hiện rung chấn mạnh bất thường. Đề nghị mọi người lập tức rời khỏi khu vực nguy hiểm!";
 
 let voiceEnabled = true;
 let tmPersonDetected = false;
 let tmHazardDetected = false;
 let manualLandslideAlert = false;
-const voiceLastSpoken = { danger: 0, person: 0, test: 0 };
+const voiceLastSpoken = { danger: 0, water: 0, landslide: 0, person: 0, test: 0 };
+
+function sanitizeViText(text) {
+  return String(text || "")
+    .replace(/\bNO\s+DANGER\b/gi, "BÌNH THƯỜNG")
+    .replace(/\bDANGER\b/gi, "NGUY HIỂM")
+    .replace(/\bWARNING\b/gi, "CHÚ Ý")
+    .replace(/\bSAFE\b/gi, "AN TOÀN")
+    .replace(/\bNORMAL\b/gi, "BÌNH THƯỜNG");
+}
+
+function toViStatus(raw) {
+  const key = String(raw || "").trim().toUpperCase();
+  if (key === "DANGER") return "NGUY HIỂM";
+  if (key === "WARNING" || key === "HIGH") return "CHÚ Ý";
+  if (key === "SAFE") return "AN TOÀN";
+  if (key === "NO DANGER" || key === "NORMAL") return "BÌNH THƯỜNG";
+  return sanitizeViText(raw) || "BÌNH THƯỜNG";
+}
+
+function toViWaterStatus(isDanger) {
+  return isDanger ? "NGẬP NƯỚC" : "AN TOÀN";
+}
+
+function toViSoilStatus(isDanger, isWarn) {
+  if (isDanger) return "BÃO HÒA";
+  if (isWarn) return "ẨM CAO";
+  return "ỔN ĐỊNH";
+}
+
+function toViVibStatus(isDanger) {
+  return isDanger ? "CẢNH BÁO SẬP GẦM" : "ỔN ĐỊNH";
+}
+
+function findVietnameseVoice() {
+  if (!("speechSynthesis" in window)) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  const exactViVn = voices.find((v) => v.lang && v.lang.toLowerCase().replace("_", "-") === "vi-vn");
+  if (exactViVn) return exactViVn;
+  return voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("vi")) || null;
+}
+
+function showVoiceWarning(show) {
+  if (!els.voiceWarningNotice) return;
+  els.voiceWarningNotice.style.display = show ? "block" : "none";
+}
 
 function speakVietnamese(text, key = "danger", force = false) {
   if (!voiceEnabled && !force) return;
-  if (!("speechSynthesis" in window)) return;
+  if (!("speechSynthesis" in window)) {
+    showVoiceWarning(true);
+    return;
+  }
+
+  const viVoice = findVietnameseVoice();
+  if (!viVoice) {
+    // Tuyệt đối không đọc bằng giọng tiếng Anh nếu trình duyệt thiếu giọng vi-VN
+    showVoiceWarning(true);
+    if (force) {
+      showPopup("⚠️ Trình duyệt chưa có giọng tiếng Việt (vi-VN). Vui lòng cài gói giọng Tiếng Việt!");
+    }
+    return;
+  }
+  showVoiceWarning(false);
 
   const now = Date.now();
   if (!force && now - (voiceLastSpoken[key] || 0) < VOICE_COOLDOWN_MS) return;
@@ -245,11 +318,9 @@ function speakVietnamese(text, key = "danger", force = false) {
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
-    const voices = window.speechSynthesis.getVoices();
-    const viVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("vi"));
-    if (viVoice) utter.voice = viVoice;
-    utter.lang = "vi-VN";
-    utter.rate = 1.0;
+    utter.voice = viVoice;
+    utter.lang = viVoice.lang || "vi-VN";
+    utter.rate = 0.98;
     utter.pitch = 1.0;
     window.speechSynthesis.speak(utter);
   } catch (err) {
@@ -257,8 +328,17 @@ function speakVietnamese(text, key = "danger", force = false) {
   }
 }
 
-if ("speechSynthesis" in window && typeof window.speechSynthesis.onvoiceschanged !== "undefined") {
-  window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
+if ("speechSynthesis" in window) {
+  const refreshVoices = () => {
+    const voices = window.speechSynthesis.getVoices() || [];
+    if (voices.length > 0) {
+      showVoiceWarning(!findVietnameseVoice());
+    }
+  };
+  if (typeof window.speechSynthesis.onvoiceschanged !== "undefined") {
+    window.speechSynthesis.onvoiceschanged = refreshVoices;
+  }
+  setTimeout(refreshVoices, 1200);
 }
 
 if (els.btnToggleVoice) {
@@ -314,50 +394,55 @@ function renderTelemetry(data) {
   const isDanger = isWaterDanger || isSoilDanger || isAiDanger || isVibDanger;
   const status = data.status || (isDanger ? "DANGER" : (isSoilWarn ? "WARNING" : "SAFE"));
 
-  // 1. Mực nước
+  const viWater = toViWaterStatus(isWaterDanger);
+  const viSoil = toViSoilStatus(isSoilDanger, isSoilWarn);
+  const viVib = toViVibStatus(isVibDanger);
+
+  // 1. Mực nước (NGẬP NƯỚC / AN TOÀN)
   const waterAdcMeta = rawWater > 1 ? ` (ADC: ${rawWater})` : "";
   if (isWaterDanger) {
-    els.valWater.textContent = "NGẬP NƯỚC!";
+    els.valWater.textContent = "NGẬP NƯỚC";
     els.valWater.style.color = "var(--danger)";
-    els.subWater.textContent = `CẢNH BÁO (${waterStatus})${waterAdcMeta} • ${nowStr}`;
+    els.subWater.textContent = `NGUY HIỂM — Phát hiện mực nước dâng${waterAdcMeta} • ${nowStr}`;
     setCardTone(els.cardWater, "card-danger");
   } else {
-    els.valWater.textContent = `AN TOÀN (${waterStatus})`;
+    els.valWater.textContent = "AN TOÀN";
     els.valWater.style.color = "var(--safe)";
     els.subWater.textContent = `Chưa chạm mốc ngập${waterAdcMeta} • ${nowStr}`;
     setCardTone(els.cardWater, "card-safe");
   }
 
-  // 2. Độ ẩm đất
+  // 2. Độ ẩm đất (BÃO HÒA / ẨM CAO / ỔN ĐỊNH)
   const soilAdcMeta = rawSoil > 100 ? ` (ADC: ${rawSoil})` : "";
   els.valSoil.textContent = `${soil}%`;
   els.barSoil.style.width = `${Math.min(100, Math.max(0, soil))}%`;
   if (isSoilDanger) {
     els.barSoil.style.background = "var(--danger)";
-    els.subSoil.textContent = `Đất BÃO HÒA (${soilStatus})${soilAdcMeta} — Nguy cơ sạt lở cao!`;
+    els.subSoil.textContent = `BÃO HÒA${soilAdcMeta} — Nguy cơ sạt lở cao!`;
     setCardTone(els.cardSoil, "card-danger");
   } else if (isSoilWarn) {
     els.barSoil.style.background = "var(--warn)";
-    els.subSoil.textContent = `Đất ẩm cao (${soilStatus})${soilAdcMeta} — Theo dõi sát`;
+    els.subSoil.textContent = `ẨM CAO${soilAdcMeta} — Theo dõi sát`;
     setCardTone(els.cardSoil, "card-warn");
   } else {
     els.barSoil.style.background = "var(--safe)";
-    els.subSoil.textContent = `Độ ẩm ổn định (${soilStatus})${soilAdcMeta} • ${nowStr}`;
+    els.subSoil.textContent = `ỔN ĐỊNH${soilAdcMeta} • ${nowStr}`;
     setCardTone(els.cardSoil, "card-safe");
   }
 
-  // 3. Rung chấn LSM6DS3 / cảm biến rung ESP32
+  // 3. Rung chấn LSM6DS3 / Sập gầm (CẢNH BÁO SẬP GẦM / ỔN ĐỊNH)
   if (!data.hasRobotAccel && vibrationStatus) {
-    if (vibrationStatus === "DANGER") {
-      els.valAccel.textContent = "RUNG MẠNH!";
+    if (isVibDanger) {
+      els.valAccel.textContent = "CẢNH BÁO SẬP GẦM";
       els.valAccel.style.color = "var(--danger)";
+      els.subAccel.textContent = `NGUY HIỂM — Rung chấn mạnh bất thường • ${nowStr}`;
       setCardTone(els.cardAccel, "card-danger");
     } else {
       els.valAccel.textContent = "ỔN ĐỊNH";
       els.valAccel.style.color = "var(--safe)";
+      els.subAccel.textContent = `Cảm biến rung bình thường • ${nowStr}`;
       setCardTone(els.cardAccel, "card-safe");
     }
-    els.subAccel.textContent = `Trạng thái cảm biến rung (${vibrationStatus}) • ${nowStr}`;
   } else {
     els.valAccel.style.color = "";
     els.valAccel.textContent = `${accel.toFixed(2)} m/s²`;
@@ -365,13 +450,13 @@ function renderTelemetry(data) {
       els.subAccel.textContent = "Đang di chuyển — Tạm khóa lọc nhiễu động cơ";
       setCardTone(els.cardAccel, "card-warn");
     } else if (accel >= 2.5) {
-      els.subAccel.textContent = "PHÁT HIỆN RUNG CHẤN MẠNH!";
+      els.subAccel.textContent = "CẢNH BÁO SẬP GẦM — Phát hiện rung chấn mạnh!";
       setCardTone(els.cardAccel, "card-danger");
     } else if (accel >= 1.2) {
-      els.subAccel.textContent = "Rung chấn nhẹ — Theo dõi thêm • " + nowStr;
+      els.subAccel.textContent = "CHÚ Ý — Rung chấn nhẹ, theo dõi thêm • " + nowStr;
       setCardTone(els.cardAccel, "card-warn");
     } else {
-      els.subAccel.textContent = "Đo tĩnh ổn định • " + nowStr;
+      els.subAccel.textContent = "ỔN ĐỊNH — Đo tĩnh bình thường • " + nowStr;
       setCardTone(els.cardAccel, "card-safe");
     }
   }
@@ -382,22 +467,23 @@ function renderTelemetry(data) {
   els.valMoving.textContent = moving ? "Đang chạy" : "Đang dừng";
   setCardTone(els.cardDist, dist < 25 ? "card-warn" : "card-safe");
 
-  const aiNote = String(data.aiNote || "").trim();
-  const isPersonNote = isAiDanger && /người|nguoi|person|xâm nhập|xam nhap/i.test(aiNote);
-  const isLandslideNote = isAiDanger && /sạt lở|sat lo|ngập|ngap/i.test(aiNote);
+  const aiNoteRaw = String(data.aiNote || "").trim();
+  const aiNote = sanitizeViText(aiNoteRaw);
+  const isPersonNote = isAiDanger && /người|nguoi|person|xâm nhập|xam nhap/i.test(aiNoteRaw);
+  const isLandslideNote = isAiDanger && /sạt lở|sat lo|ngập|ngap|sập gầm|sap gam/i.test(aiNoteRaw);
 
   // Cập nhật trạng thái AI trên overlay hoàn toàn bằng tiếng Việt nếu chưa bật AI Camera
   if (!isAnyAiRunning() && els.aiOverlay) {
     els.aiOverlay.textContent = isAiDanger
-      ? (aiNote ? `AI: ⚠️ ${aiNote}` : "AI: ⚠️ CẢNH BÁO NGUY HIỂM!")
+      ? (aiNote ? `AI: ⚠️ ${aiNote}` : "AI: ⚠️ NGUY HIỂM!")
       : "AI: Không có người (Bình thường)";
     els.aiOverlay.style.borderColor = isAiDanger ? "#ef4444" : "#22c55e";
   }
 
-  // Hiện huy hiệu xâm nhập / sạt lở nếu từ Firebase hoặc AI Camera
+  // Hiện huy hiệu xâm nhập / sạt lở bằng tiếng Việt
   if (els.personAlertBadge && !tmPersonDetected && !tmHazardDetected) {
     if (isPersonNote || isLandslideNote) {
-      els.personAlertBadge.textContent = `🚨 ${aiNote || "Phát hiện nguy hiểm!"}`;
+      els.personAlertBadge.textContent = `🚨 ${aiNote || "Cảnh báo nguy hiểm!"}`;
       els.personAlertBadge.style.display = "inline-block";
     } else {
       els.personAlertBadge.style.display = "none";
@@ -407,11 +493,15 @@ function renderTelemetry(data) {
   // Cập nhật vùng cảnh báo sạt lở 500m trên bản đồ Leaflet
   updateDangerCircle(isSoilDanger || isAiDanger);
 
-  // Popup + Tự động đọc cảnh báo tiếng Việt khi /alert/ai === "DANGER" hoặc /sensors/waterStatus === "DANGER"
-  if (isAiDanger || isWaterDanger) {
+  // Đọc cảnh báo tiếng Việt rõ ràng (giữ cơ chế cooldown chống lặp tiếng)
+  if (isAiDanger || isWaterDanger || isSoilDanger || isVibDanger) {
     if (isPersonNote) {
       speakVietnamese(MSG_PERSON_VOICE, "person");
-    } else if (isLandslideNote) {
+    } else if (isWaterDanger) {
+      speakVietnamese(MSG_WATER_VOICE, "water");
+    } else if (isVibDanger) {
+      speakVietnamese(MSG_COLLAPSE_VOICE, "landslide");
+    } else if (isLandslideNote || isSoilDanger) {
       speakVietnamese(MSG_LANDSLIDE_VOICE, "landslide");
     } else {
       speakVietnamese(MSG_DANGER_VOICE, "danger");
@@ -419,19 +509,23 @@ function renderTelemetry(data) {
   }
 
   if (status === "DANGER") {
-    const aiPopup = isAiDanger && aiNote ? `${aiAlert} (${aiNote})` : aiAlert;
-    showPopup(`🚨 CẢNH BÁO NGUY HIỂM: Nước=${waterStatus} | Đất=${soil}% (${soilStatus}) | AI=${aiPopup}`);
+    const aiTextVi = isAiDanger
+      ? (aiNote ? `NGUY HIỂM (${aiNote})` : "NGUY HIỂM")
+      : "BÌNH THƯỜNG";
+    showPopup(`🚨 NGUY HIỂM: Nước: ${viWater} | Đất: ${soil}% (${viSoil}) | Rung: ${viVib} | AI: ${aiTextVi}`);
   }
 
-  // Cập nhật biểu đồ & bảng lịch sử
+  // Cập nhật biểu đồ & bảng lịch sử (Việt hóa hoàn toàn)
+  const statusVi = toViStatus(status);
   pushChartPoint(nowStr, soil, vibOk ? accel : 0);
-  appendLogRow({ time: nowStr, soil, accel: accel.toFixed(2), water: isWaterDanger ? "NGẬP" : "An toàn", dist, status });
+  appendLogRow({ time: nowStr, soil, accel: accel.toFixed(2), water: viWater, dist, status, statusVi });
 }
 
 function appendLogRow(entry) {
   experimentLogs.unshift(entry);
   if (experimentLogs.length > 100) experimentLogs.pop();
 
+  const statusVi = entry.statusVi || toViStatus(entry.status);
   const tagClass = entry.status === "DANGER" ? "tag-danger" : (entry.status === "WARNING" ? "tag-warn" : "tag-safe");
   const tr = document.createElement("tr");
   tr.innerHTML = `
@@ -439,7 +533,7 @@ function appendLogRow(entry) {
     <td>${entry.soil}%</td>
     <td>${entry.accel}</td>
     <td>${entry.water}</td>
-    <td><span class="tag ${tagClass}">${entry.status}</span></td>
+    <td><span class="tag ${tagClass}">${statusVi}</span></td>
   `;
   els.logTbody.prepend(tr);
   if (els.logTbody.children.length > 100) {
@@ -561,7 +655,7 @@ function resetCardsToStandby(msg) {
 
   setCardTone(els.cardDist, "");
   els.valDist.textContent = "-- cm";
-  els.valMode.textContent = "OFFLINE";
+  els.valMode.textContent = "CHỜ KẾT NỐI";
   els.valMoving.textContent = "Chờ kết nối";
 
   if (!isAnyAiRunning() && els.aiOverlay) {
@@ -936,6 +1030,10 @@ function stopAdminMediaAndAi() {
 }
 
 function applyRoleUI(user) {
+  const prevWasAdmin = isCurrentUserAdmin;
+  const prevEmail = lastAppliedUserEmail;
+  const nextEmail = user && user.email ? String(user.email) : "";
+
   const adminControls = [
     els.btnViewSos,
     els.btnTriggerLandslide,
@@ -946,6 +1044,8 @@ function applyRoleUI(user) {
   ];
 
   if (!user) {
+    haltAutoControlsOnExit(prevWasAdmin);
+    lastAppliedUserEmail = "";
     isCurrentUserAdmin = false;
     document.body.classList.remove("role-admin", "role-user");
     els.authOverlay.classList.remove("hidden");
@@ -963,8 +1063,12 @@ function applyRoleUI(user) {
     return;
   }
 
-  const email = user.email || "";
+  const email = nextEmail;
   const isAdmin = isAdminEmail(email);
+  if (!isAdmin || (prevEmail && prevEmail !== email)) {
+    haltAutoControlsOnExit(prevWasAdmin);
+  }
+  lastAppliedUserEmail = email;
   isCurrentUserAdmin = isAdmin;
 
   els.authOverlay.classList.add("hidden");
@@ -1043,7 +1147,10 @@ function initFirebase() {
       }
     });
 
-    els.btnLogout.addEventListener("click", () => signOut(auth));
+    els.btnLogout.addEventListener("click", async () => {
+      await haltAutoControlsOnExit(isCurrentUserAdmin);
+      await signOut(auth);
+    });
 
     onAuthStateChanged(auth, (user) => {
       currentUser = user;
@@ -1064,7 +1171,156 @@ function setConnectionBadge(type, text) {
   els.connBadge.textContent = text;
 }
 
-// ===================== 6. GỬI LỆNH ĐIỀU KHIỂN 2 CHIỀU (CHỈ ADMIN) =====================
+// ===================== 6. GỬI LỆNH ĐIỀU KHIỂN 2 CHIỀU + TỰ ĐỘNG (CHỈ ADMIN) =====================
+const ALLOWED_SCRIPT_CMDS = new Set(["F", "B", "L", "R", "S", "A", "M", "Z", "X", "T"]);
+let autoPatrolActive = false;
+let scriptRunning = false;
+let scriptRunToken = 0;
+let scriptStepTimer = null;
+
+function updateAutoPatrolUI() {
+  if (els.btnAutoPatrol) {
+    els.btnAutoPatrol.textContent = autoPatrolActive ? "🛑 Tắt Tự động tuần tra" : "🚁 Tự động tuần tra";
+    els.btnAutoPatrol.className = autoPatrolActive ? "btn-danger admin-only" : "btn-primary admin-only";
+  }
+  if (els.autoPatrolStatus) {
+    els.autoPatrolStatus.textContent = autoPatrolActive
+      ? "🚁 Đang ở chế độ AUTO — Tự động tuần tra né vật cản"
+      : "Chế độ điều khiển: MANUAL / DỪNG";
+    els.autoPatrolStatus.classList.toggle("is-auto", autoPatrolActive);
+  }
+  if (els.btnModeAuto && els.btnModeManual) {
+    els.btnModeAuto.classList.toggle("btn-primary", autoPatrolActive);
+    els.btnModeManual.classList.toggle("btn-primary", !autoPatrolActive);
+  }
+}
+
+function stopAutoScript(statusMsg) {
+  scriptRunToken++;
+  if (scriptStepTimer) {
+    clearTimeout(scriptStepTimer);
+    scriptStepTimer = null;
+  }
+  scriptRunning = false;
+  if (els.btnScriptStart) els.btnScriptStart.disabled = false;
+  if (els.btnScriptStop) els.btnScriptStop.disabled = true;
+  if (statusMsg && els.autoScriptStatus) {
+    els.autoScriptStatus.textContent = statusMsg;
+  }
+}
+
+async function haltAutoControlsOnExit(wasAdmin) {
+  const hadAuto = scriptRunning || autoPatrolActive;
+  stopAutoScript("Sẵn sàng — nhập chuỗi lệnh rồi bấm ▶ Bắt đầu");
+  autoPatrolActive = false;
+  updateAutoPatrolUI();
+  if (els.lastCmd) els.lastCmd.textContent = "S";
+  if (els.valMode) els.valMode.textContent = "MANUAL";
+  if (els.valMoving) els.valMoving.textContent = "Đang dừng";
+
+  if (hadAuto && wasAdmin && db && !demoMode) {
+    cmdSeq++;
+    try {
+      await set(ref(db, "robot_control"), { cmd: "S", seq: cmdSeq, ts: Date.now() });
+    } catch (e) {
+      console.error("Gửi lệnh S khi thoát lỗi:", e);
+    }
+  }
+}
+
+function parseAutoScript(rawText) {
+  const raw = String(rawText || "").trim();
+  if (!raw) {
+    return { error: "Vui lòng nhập chuỗi kịch bản (VD: F:2,L:1,F:3,S:1)." };
+  }
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0) {
+    return { error: "Chuỗi kịch bản trống." };
+  }
+  const steps = [];
+  for (let i = 0; i < parts.length; i++) {
+    const seg = parts[i];
+    const colonIdx = seg.indexOf(":");
+    if (colonIdx <= 0) {
+      return { error: `Sai cú pháp ở bước ${i + 1} ("${seg}"). Đúng dạng: LỆNH:GIÂY (VD: F:2).` };
+    }
+    const cmd = seg.slice(0, colonIdx).trim().toUpperCase();
+    const secStr = seg.slice(colonIdx + 1).trim();
+    const sec = Number(secStr);
+    if (!ALLOWED_SCRIPT_CMDS.has(cmd)) {
+      return { error: `Lệnh "${cmd}" ở bước ${i + 1} không hợp lệ. Chỉ hỗ trợ: F, B, L, R, S, A, M, Z, X, T.` };
+    }
+    if (!Number.isFinite(sec) || sec <= 0 || sec > 300) {
+      return { error: `Thời gian "${secStr}" ở bước ${i + 1} phải là số > 0 và <= 300 giây.` };
+    }
+    steps.push({ cmd, sec });
+  }
+  return { steps };
+}
+
+function waitScriptDelay(ms, token) {
+  return new Promise((resolve) => {
+    scriptStepTimer = setTimeout(() => {
+      scriptStepTimer = null;
+      resolve(token === scriptRunToken && isCurrentUserAdmin);
+    }, ms);
+  });
+}
+
+async function runAutoScript() {
+  if (!requireAdmin("startAutoScript")) return;
+  const parsed = parseAutoScript(els.inputAutoScript ? els.inputAutoScript.value : "");
+  if (parsed.error) {
+    if (els.autoScriptStatus) els.autoScriptStatus.textContent = `⚠️ ${parsed.error}`;
+    showPopup(`⚠️ ${parsed.error}`);
+    return;
+  }
+
+  stopAutoScript();
+  if (autoPatrolActive) {
+    autoPatrolActive = false;
+    updateAutoPatrolUI();
+  }
+
+  const steps = parsed.steps;
+  const total = steps.length;
+  const myToken = ++scriptRunToken;
+  scriptRunning = true;
+  if (els.btnScriptStart) els.btnScriptStart.disabled = true;
+  if (els.btnScriptStop) els.btnScriptStop.disabled = false;
+
+  for (let idx = 0; idx < total; idx++) {
+    if (myToken !== scriptRunToken || !isCurrentUserAdmin) return;
+    const step = steps[idx];
+    if (els.autoScriptStatus) {
+      els.autoScriptStatus.textContent = `▶️ Đang chạy bước ${idx + 1}/${total} (${step.cmd} — ${step.sec} giây)...`;
+    }
+    await sendCommand(step.cmd);
+    if (step.cmd === "A") {
+      autoPatrolActive = true;
+      updateAutoPatrolUI();
+    } else if (step.cmd === "M" || step.cmd === "S") {
+      autoPatrolActive = false;
+      updateAutoPatrolUI();
+    }
+    const ok = await waitScriptDelay(Math.round(step.sec * 1000), myToken);
+    if (!ok) return;
+  }
+
+  if (myToken !== scriptRunToken || !isCurrentUserAdmin) return;
+  scriptRunning = false;
+  autoPatrolActive = false;
+  updateAutoPatrolUI();
+  if (els.btnScriptStart) els.btnScriptStart.disabled = false;
+  if (els.btnScriptStop) els.btnScriptStop.disabled = true;
+  await sendCommand("S");
+  if (els.valMode) els.valMode.textContent = "MANUAL";
+  if (els.valMoving) els.valMoving.textContent = "Đang dừng";
+  if (els.autoScriptStatus) {
+    els.autoScriptStatus.textContent = `✅ Hoàn tất kịch bản (${total}/${total} bước) — đã tự gửi lệnh S (Dừng).`;
+  }
+}
+
 async function sendCommand(cmd) {
   if (!requireAdmin("sendCommand")) return;
   els.lastCmd.textContent = cmd;
@@ -1073,6 +1329,16 @@ async function sendCommand(cmd) {
   document.querySelectorAll(".dpad button").forEach((b) => {
     b.classList.toggle("active-cmd", b.dataset.cmd === cmd);
   });
+
+  if (cmd === "A") {
+    if (els.valMode) els.valMode.textContent = "AUTO";
+    if (els.valMoving) els.valMoving.textContent = "Đang tuần tra";
+  } else if (cmd === "M" || cmd === "S") {
+    if (els.valMode) els.valMode.textContent = "MANUAL";
+    if (els.valMoving) els.valMoving.textContent = "Đang dừng";
+  } else if (cmd === "F" || cmd === "B" || cmd === "L" || cmd === "R") {
+    if (els.valMoving) els.valMoving.textContent = "Đang chạy";
+  }
 
   if (db && !demoMode) {
     try {
@@ -1087,16 +1353,77 @@ async function sendCommand(cmd) {
 document.querySelectorAll(".dpad button[data-cmd]").forEach((btn) => {
   const cmd = btn.dataset.cmd;
   if (cmd === "S") {
-    btn.addEventListener("click", () => sendCommand("S"));
+    btn.addEventListener("click", () => {
+      if (!requireAdmin("stopButton")) return;
+      stopAutoScript("🛑 Đã dừng khẩn cấp — đã gửi lệnh S.");
+      autoPatrolActive = false;
+      updateAutoPatrolUI();
+      sendCommand("S");
+    });
   } else {
-    btn.addEventListener("pointerdown", (e) => { e.preventDefault(); sendCommand(cmd); });
+    btn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      if (!requireAdmin("dpadMove")) return;
+      if (scriptRunning) stopAutoScript("⏹ Đã ngắt kịch bản để lái thủ công.");
+      if (autoPatrolActive) {
+        autoPatrolActive = false;
+        updateAutoPatrolUI();
+      }
+      sendCommand(cmd);
+    });
     btn.addEventListener("pointerup", () => sendCommand("S"));
     btn.addEventListener("pointerleave", () => { if (els.lastCmd.textContent === cmd) sendCommand("S"); });
   }
 });
 
-document.getElementById("btn-mode-manual").addEventListener("click", () => sendCommand("M"));
-document.getElementById("btn-mode-auto").addEventListener("click", () => sendCommand("A"));
+if (els.btnModeManual) {
+  els.btnModeManual.addEventListener("click", () => {
+    if (!requireAdmin("modeManual")) return;
+    if (scriptRunning) stopAutoScript("⏹ Đã dừng kịch bản — chuyển sang MANUAL.");
+    autoPatrolActive = false;
+    updateAutoPatrolUI();
+    sendCommand("M");
+  });
+}
+if (els.btnModeAuto) {
+  els.btnModeAuto.addEventListener("click", () => {
+    if (!requireAdmin("modeAuto")) return;
+    if (scriptRunning) stopAutoScript("⏹ Đã dừng kịch bản — bật chế độ AUTO.");
+    autoPatrolActive = true;
+    updateAutoPatrolUI();
+    sendCommand("A");
+  });
+}
+if (els.btnAutoPatrol) {
+  els.btnAutoPatrol.addEventListener("click", () => {
+    if (!requireAdmin("autoPatrol")) return;
+    if (scriptRunning) stopAutoScript("⏹ Đã dừng kịch bản để chuyển trạng thái tuần tra.");
+    autoPatrolActive = !autoPatrolActive;
+    updateAutoPatrolUI();
+    sendCommand(autoPatrolActive ? "A" : "S");
+  });
+}
+if (els.btnEmergencyStop) {
+  els.btnEmergencyStop.addEventListener("click", () => {
+    if (!requireAdmin("emergencyStop")) return;
+    stopAutoScript("🛑 Dừng khẩn cấp — đã gửi ngay lệnh S.");
+    autoPatrolActive = false;
+    updateAutoPatrolUI();
+    sendCommand("S");
+  });
+}
+if (els.btnScriptStart) {
+  els.btnScriptStart.addEventListener("click", runAutoScript);
+}
+if (els.btnScriptStop) {
+  els.btnScriptStop.addEventListener("click", () => {
+    if (!requireAdmin("stopAutoScript")) return;
+    stopAutoScript("⏹ Đã dừng kịch bản — đã gửi lệnh S.");
+    autoPatrolActive = false;
+    updateAutoPatrolUI();
+    sendCommand("S");
+  });
+}
 document.getElementById("btn-mute-buzzer").addEventListener("click", () => sendCommand("T"));
 
 // Điều khiển bằng bàn phím W/A/S/D hoặc mũi tên (chặn khi User thường)
@@ -1177,7 +1504,7 @@ els.btnExportCsv.addEventListener("click", () => {
   if (!requireAdmin("exportCsv")) return;
   if (experimentLogs.length === 0) return alert("Chưa có dữ liệu đo để xuất!");
   const header = "Thoi_gian,Do_am_dat_pct,Rung_chan_ms2,Muc_nuoc,Khoang_cach_cm,Trang_thai\n";
-  const rows = experimentLogs.map((r) => `${r.time},${r.soil},${r.accel},${r.water},${r.dist},${r.status}`).join("\n");
+  const rows = experimentLogs.map((r) => `${r.time},${r.soil},${r.accel},${r.water},${r.dist},${r.statusVi || toViStatus(r.status)}`).join("\n");
   const blob = new Blob(["\uFEFF" + header + rows], { type: "text/csv;charset=utf-8;" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
@@ -1433,7 +1760,7 @@ if (els.btnTriggerLandslide) {
     if (manualLandslideAlert) {
       els.btnTriggerLandslide.textContent = "✅ TẮT CẢNH BÁO SẠT LỞ";
       els.btnTriggerLandslide.className = "btn-success admin-only";
-      showPopup("🚨 CẢNH BÁO SẠT LỞ! Đã kích hoạt trạng thái NGUY HIỂM (DANGER) toàn hệ thống!");
+      showPopup("🚨 CẢNH BÁO SẠT LỞ! Đã kích hoạt trạng thái NGUY HIỂM toàn hệ thống!");
       speakVietnamese(MSG_LANDSLIDE_VOICE, "landslide", true);
 
       liveState.aiAlert = "DANGER";
@@ -1679,7 +2006,7 @@ async function runAiLoop() {
           hazardBox = { label: viTag };
           statusParts.push(viTag);
           updateDangerCircle(true);
-          speakVietnamese(topType === "sat_lo" ? MSG_LANDSLIDE_VOICE : MSG_DANGER_VOICE, "landslide");
+          speakVietnamese(topType === "sat_lo" ? MSG_LANDSLIDE_VOICE : MSG_FLOOD_VOICE, "landslide");
 
           if (Date.now() - lastTmPushMs >= 6000) {
             lastTmPushMs = Date.now();

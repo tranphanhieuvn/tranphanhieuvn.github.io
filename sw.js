@@ -2,7 +2,7 @@
  * - Chỉ cache các file giao diện cùng origin (network-first: luôn lấy bản mới nhất khi có mạng).
  * - KHÔNG chặn Firebase, CDN, OSRM, tile bản đồ, luồng camera (đi thẳng ra mạng).
  */
-const CACHE_NAME = "pwa-link-v4";
+const CACHE_NAME = "pwa-link-v5";
 const SHELL = ["./", "./index.html", "./firebase.js", "./manifest.json", "./logo_truong.png", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (event) => {

@@ -164,6 +164,17 @@
       color: #fde68a;
       box-shadow: 0 6px 20px rgba(245, 158, 11, 0.12);
     }
+    .voice-notice {
+      display: none;
+      padding: 9px 14px;
+      margin-bottom: 14px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      color: #fde68a;
+    }
 
     button {
       cursor: pointer;
@@ -184,6 +195,7 @@
     }
     button:hover { border-color: var(--accent); background: #26354d; }
     button:active { transform: scale(0.97); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
     .btn-primary { background: linear-gradient(135deg, #0284c7, #0369a1); border-color: #38bdf8; color: #fff; }
     .btn-primary:hover { background: linear-gradient(135deg, #0ea5e9, #0284c7); }
     .btn-danger  { background: linear-gradient(135deg, #dc2626, #b91c1c); border-color: #f87171; color: #fff; }
@@ -339,6 +351,57 @@
       border-color: #ef4444;
       font-size: 13px;
       font-weight: 800;
+    }
+    .auto-control-panel {
+      width: 100%;
+      margin-top: 4px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(148, 163, 184, 0.18);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .auto-patrol-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      width: 100%;
+    }
+    .auto-patrol-row button {
+      flex: 1 1 150px;
+    }
+    .auto-status-pill {
+      font-size: 12.5px;
+      font-weight: 700;
+      padding: 7px 11px;
+      border-radius: 9px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #cbd5e1;
+      text-align: center;
+    }
+    .auto-status-pill.is-auto {
+      background: rgba(14, 165, 233, 0.18);
+      border-color: rgba(56, 189, 248, 0.65);
+      color: #7dd3fc;
+    }
+    .auto-script-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      width: 100%;
+      align-items: center;
+    }
+    .auto-script-row input {
+      flex: 1 1 180px;
+      min-width: 150px;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: var(--text);
+      padding: 9px 12px;
+      min-height: 38px;
+      border-radius: 10px;
+      font-size: 13px;
     }
 
     /* Camera & AI Box */
@@ -726,6 +789,9 @@
     </header>
 
     <div id="role-banner" class="role-banner" style="display:none;"></div>
+    <div id="voice-warning-notice" class="voice-notice" style="display:none;">
+      ⚠️ Trình duyệt chưa có giọng đọc tiếng Việt (vi-VN). Vui lòng cài gói giọng Tiếng Việt trong Cài đặt thiết bị / Trình duyệt để nghe cảnh báo bằng giọng nói.
+    </div>
 
     <!-- 4 CẢM BIẾN THỰC TẾ (Arduino UNO + ESP32-S3) -->
     <section class="grid-4">
@@ -789,6 +855,24 @@
           <div class="meta">
             Mẹo: Dùng phím <b>W / A / S / D</b> (hoặc mũi tên) để lái nhanh; nhấn <b>Space</b> để dừng.
             Lệnh gần nhất: <b id="last-cmd-label">S</b>
+          </div>
+
+          <div class="auto-control-panel admin-only">
+            <div class="auto-patrol-row">
+              <button id="btn-auto-patrol" class="btn-primary admin-only" title="Bật/Tắt chế độ tự động tuần tra né vật cản (lệnh A / S)">🚁 Tự động tuần tra</button>
+              <button id="btn-emergency-stop" class="btn-danger admin-only" title="Dừng khẩn cấp: dừng kịch bản, tắt tuần tra và gửi ngay lệnh S">🛑 Dừng khẩn cấp</button>
+            </div>
+            <div id="auto-patrol-status" class="auto-status-pill">Chế độ điều khiển: MANUAL / DỪNG</div>
+
+            <div class="meta" style="text-align:left;">
+              📜 <b>Kịch bản tự động</b> (<code>lệnh:giây</code> — hỗ trợ <code>F, B, L, R, S, A, M, Z, X, T</code>):
+            </div>
+            <div class="auto-script-row">
+              <input id="input-auto-script" type="text" value="F:2,L:1,F:3,S:1" placeholder="VD: F:2,L:1,F:3,S:1" aria-label="Chuỗi kịch bản tự động" />
+              <button id="btn-script-start" class="btn-success admin-only">▶ Bắt đầu</button>
+              <button id="btn-script-stop" class="admin-only" disabled>⏹ Dừng</button>
+            </div>
+            <div id="auto-script-status" class="meta" style="text-align:left;">Sẵn sàng — nhập chuỗi lệnh rồi bấm ▶ Bắt đầu</div>
           </div>
         </div>
       </div>
