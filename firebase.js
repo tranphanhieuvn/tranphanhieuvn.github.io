@@ -5,9 +5,10 @@
  * =========================================================================
  */
 
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getDatabase, ref, onValue, set, push, remove } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
-import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+let ref, onValue, set, push, remove, signInWithEmailAndPassword, signOut;
+let firebaseOnline = false;
+let readDenied = false;
+const telemetryStops = [];
 
 // ===================== 1. CẤU HÌNH FIREBASE =====================
 // Thay đúng thông tin từ Firebase Console -> Project Settings -> Your apps
@@ -22,16 +23,64 @@ const firebaseConfig = {
   measurementId: "G-0TEY28DHPY"
 };
 
+/*
+ * GỢI Ý FIREBASE REALTIME DATABASE RULES CHUẨN PHÂN QUYỀN (Khách / Admin):
+ * - Khách (không đăng nhập) cần đọc được: /sensors, /alert, /robot_data, /esp_status, /esp_cam
+ *   và được ghi (push) vào: /sos_alerts
+ * - Chỉ Admin (auth != null && auth.token.email === 'admin@pwalink.com') mới được ghi /robot_control,
+ *   /alert (từ Web AI), /esp_cam và đọc/xóa danh sách /sos_alerts.
+ *
+ * Mẫu Rules (Firebase Console -> Realtime Database -> Rules):
+ * {
+ *   "rules": {
+ *     "sensors":      { ".read": true,  ".write": false },
+ *     "robot_data":   { ".read": true,  ".write": false },
+ *     "esp_status":   { ".read": true,  ".write": false },
+ *     "esp_cam":      { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
+ *     "alert":        { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
+ *     "robot_control":{ ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
+ *     "sos_alerts":   { ".read": "auth != null && auth.token.email == 'admin@pwalink.com'", ".write": true }
+ *   }
+ * }
+ * (Lưu ý: nếu ESP32 ghi lên RTDB bằng Database Secret hoặc chế độ test, Secret luôn có quyền admin;
+ *  còn nếu dùng REST không token thì giữ .write phù hợp cho các node phần cứng.)
+ */
+
 const ADMIN_EMAILS = ["admin@pwalink.com"];
-const STATION_COORDS = [22.666, 106.200];
-const SAFE_POINT_COORDS = [22.670, 106.210];
+// Tọa độ thực tế khu vực Trường THPT Quảng Uyên & Thị trấn Quảng Uyên, huyện Quảng Hòa, Cao Bằng
+const STATION_COORDS = [22.6896, 106.4444];
+const FALLBACK_USER_COORDS = [22.6915, 106.4442];
+const MAX_SAFE_EVAC_KM = 5;
+const SAFE_POINTS = [
+  {
+    id: "thpt_quang_uyen",
+    name: "Trường THPT Quảng Uyên",
+    icon: "🏫",
+    coords: [22.6904, 106.4454],
+    note: "Khu vực Trường THPT Quảng Uyên, Quảng Hòa, Cao Bằng"
+  },
+  {
+    id: "trung_tam_quang_uyen",
+    name: "Trung tâm Thị trấn Quảng Uyên (UBND)",
+    icon: "🏛️",
+    coords: [22.6948, 106.4431],
+    note: "Khu vực hành chính cao ráo trung tâm Quảng Uyên"
+  },
+  {
+    id: "bv_quang_hoa",
+    name: "Bệnh viện Đa khoa huyện Quảng Hòa",
+    icon: "🏥",
+    coords: [22.6869, 106.4455],
+    note: "Phố Hòa Nam, Quảng Uyên — Hỗ trợ y tế khẩn cấp"
+  }
+];
 const ESP_OFFLINE_TIMEOUT_MS = 15000;
+const GUEST_NO_CAM_MSG = "Chưa có luồng camera HTTPS từ trạm. Vui lòng xem khi mở bản nội bộ hoặc chờ quản trị viên cấu hình.";
 
 let db = null;
 let auth = null;
 let currentUser = null;
 let isCurrentUserAdmin = false;
-let lastAppliedUserEmail = "";
 
 function isAdminEmail(email) {
   return ADMIN_EMAILS.includes(String(email || "").trim().toLowerCase());
@@ -87,7 +136,19 @@ const liveState = {
 };
 
 // ===================== 2. THAM CHIẾU DOM =====================
+const emptyState = { ...liveState };
+const readings = new Set();
 const els = {
+  overview: document.getElementById("overview"),
+  overviewTitle: document.getElementById("overview-title"),
+  overviewDetail: document.getElementById("overview-detail"),
+  chartWait: document.getElementById("chart-wait"),
+  sosState: document.getElementById("sos-state"),
+  btnAdminLogin: document.getElementById("btn-admin-login"),
+  btnCloseAuth: document.getElementById("btn-close-auth"),
+  camOn: document.getElementById("btn-camera-on"),
+  camOff: document.getElementById("btn-camera-off"),
+  cameraStatus: document.getElementById("camera-status"),
   clock: document.getElementById("live-clock"),
   connBadge: document.getElementById("conn-badge"),
   espStatusBadge: document.getElementById("esp-status-badge"),
@@ -124,6 +185,11 @@ const els = {
   btnScriptStop: document.getElementById("btn-script-stop"),
   autoScriptStatus: document.getElementById("auto-script-status"),
   lastCmd: document.getElementById("last-cmd-label"),
+  lastCmdSeq: document.getElementById("last-cmd-seq"),
+  lastCmdTime: document.getElementById("last-cmd-time"),
+  ctrlUartStatus: document.getElementById("ctrl-uart-status"),
+  ctrlModeBadge: document.getElementById("ctrl-mode-badge"),
+  cmdFeedbackStatus: document.getElementById("cmd-feedback-status"),
   logTbody: document.getElementById("log-tbody"),
   btnToggleDemo: document.getElementById("btn-toggle-demo"),
   btnExportCsv: document.getElementById("btn-export-csv"),
@@ -141,12 +207,17 @@ const els = {
   aiBboxCanvas: document.getElementById("ai-bbox-canvas"),
   aiOverlay: document.getElementById("ai-overlay"),
   personAlertBadge: document.getElementById("person-alert-badge"),
+  selectSafePoint: document.getElementById("select-safe-point"),
+  btnLocateMe: document.getElementById("btn-locate-me"),
+  mapGpsStatus: document.getElementById("map-gps-status"),
   mapRouteInfo: document.getElementById("map-route-info"),
   btnSos: document.getElementById("btn-sos"),
   sosModal: document.getElementById("sos-modal"),
   btnCloseSos: document.getElementById("btn-close-sos"),
   sosCoords: document.getElementById("sos-coords"),
   sosRouteSummary: document.getElementById("sos-route-summary"),
+  sosNearbyList: document.getElementById("sos-nearby-list"),
+  btnGmapsNearby: document.getElementById("btn-gmaps-nearby"),
   btnFocusRoute: document.getElementById("btn-focus-route"),
   sosListModal: document.getElementById("sos-list-modal"),
   btnCloseSosList: document.getElementById("btn-close-sos-list"),
@@ -156,14 +227,15 @@ const els = {
   authEmail: document.getElementById("auth-email"),
   authPassword: document.getElementById("auth-password"),
   btnLogin: document.getElementById("btn-login"),
-  btnRegister: document.getElementById("btn-register"),
   authError: document.getElementById("auth-error")
 };
 
 // Đồng hồ thời gian thực
-setInterval(() => {
+function tickClock() {
   els.clock.textContent = new Date().toLocaleTimeString("vi-VN");
-}, 1000);
+}
+tickClock();
+setInterval(tickClock, 1000);
 
 // ===================== 3. BIỂU ĐỒ CHART.JS =====================
 // Nếu CDN Chart.js không tải được (mất mạng) thì bỏ qua biểu đồ, các thông số vẫn hiển thị bình thường
@@ -178,7 +250,7 @@ const sensorChart = typeof Chart === "undefined" ? null : new Chart(ctx, {
         data: [],
         borderColor: "#38bdf8",
         backgroundColor: "rgba(56,189,248,0.12)",
-        tension: 0.3,
+        tension: 0.3, pointRadius: 2, borderWidth: 2.5,
         yAxisID: "y"
       },
       {
@@ -186,7 +258,7 @@ const sensorChart = typeof Chart === "undefined" ? null : new Chart(ctx, {
         data: [],
         borderColor: "#f59e0b",
         backgroundColor: "rgba(245,158,11,0.12)",
-        tension: 0.3,
+        tension: 0.3, pointRadius: 2, borderWidth: 2.5,
         yAxisID: "y1"
       }
     ]
@@ -196,7 +268,7 @@ const sensorChart = typeof Chart === "undefined" ? null : new Chart(ctx, {
     maintainAspectRatio: false,
     animation: false,
     scales: {
-      x: { ticks: { color: "#94a3b8" }, grid: { color: "#1e293b" } },
+      x: { ticks: { color: "#a5bbcc", maxTicksLimit: 5, maxRotation: 0 }, grid: { color: "#1e293b" } },
       y: {
         type: "linear", position: "left", min: 0, max: 100,
         ticks: { color: "#38bdf8" }, grid: { color: "#1e293b" }
@@ -206,12 +278,13 @@ const sensorChart = typeof Chart === "undefined" ? null : new Chart(ctx, {
         ticks: { color: "#f59e0b" }, grid: { drawOnChartArea: false }
       }
     },
-    plugins: { legend: { labels: { color: "#f8fafc" } } }
+    plugins: { legend: { labels: { color: "#d2dfed", usePointStyle: true, boxWidth: 7, boxHeight: 7, padding: 16 } } }
   }
 });
 
 function pushChartPoint(timeStr, soil, accel) {
   if (!sensorChart) return; // Không có Chart.js thì bỏ qua
+  els.chartWait.hidden = true;
   const MAX_POINTS = 20;
   sensorChart.data.labels.push(timeStr);
   sensorChart.data.datasets[0].data.push(soil);
@@ -235,6 +308,9 @@ function showPopup(msg) {
 
 // ===================== 4b. VIỆT HÓA TRẠNG THÁI & GIỌNG NÓI (WEB SPEECH API) =====================
 const VOICE_COOLDOWN_MS = 10000;
+const SENSOR_VOICE_REMIND_MS = 45000;
+const POPUP_DANGER_REMIND_MS = 30000;
+const LOG_SAME_STATE_INTERVAL_MS = 12000;
 const MSG_DANGER_VOICE = "Cảnh báo khẩn cấp! Phát hiện nguy hiểm. Đề nghị mọi người nhanh chóng sơ tán đến nơi an toàn!";
 const MSG_WATER_VOICE = "Cảnh báo khẩn cấp! Mực nước đang dâng cao, phát hiện ngập nước. Đề nghị mọi người nhanh chóng sơ tán đến nơi an toàn!";
 const MSG_FLOOD_VOICE = "Cảnh báo ngập nước! Khu vực đang bị ngập úng nguy hiểm. Đề nghị mọi người di chuyển đến nơi an toàn!";
@@ -247,6 +323,29 @@ let tmPersonDetected = false;
 let tmHazardDetected = false;
 let manualLandslideAlert = false;
 const voiceLastSpoken = { danger: 0, water: 0, landslide: 0, person: 0, test: 0 };
+const alertSpamState = {
+  prevWaterDanger: false,
+  prevSoilDanger: false,
+  prevVibDanger: false,
+  prevAiDanger: false,
+  prevStatus: "",
+  lastDangerKey: "",
+  lastDangerPopupMs: 0,
+  lastLogMs: 0,
+  lastLogSignature: ""
+};
+
+function resetAlertSpamState() {
+  alertSpamState.prevWaterDanger = false;
+  alertSpamState.prevSoilDanger = false;
+  alertSpamState.prevVibDanger = false;
+  alertSpamState.prevAiDanger = false;
+  alertSpamState.prevStatus = "";
+  alertSpamState.lastDangerKey = "";
+  alertSpamState.lastDangerPopupMs = 0;
+  alertSpamState.lastLogMs = 0;
+  alertSpamState.lastLogSignature = "";
+}
 
 function sanitizeViText(text) {
   return String(text || "")
@@ -293,7 +392,7 @@ function showVoiceWarning(show) {
   els.voiceWarningNotice.style.display = show ? "block" : "none";
 }
 
-function speakVietnamese(text, key = "danger", force = false) {
+function speakVietnamese(text, key = "danger", force = false, cooldownMs = VOICE_COOLDOWN_MS) {
   if (!voiceEnabled && !force) return;
   if (!("speechSynthesis" in window)) {
     showVoiceWarning(true);
@@ -312,7 +411,7 @@ function speakVietnamese(text, key = "danger", force = false) {
   showVoiceWarning(false);
 
   const now = Date.now();
-  if (!force && now - (voiceLastSpoken[key] || 0) < VOICE_COOLDOWN_MS) return;
+  if (!force && cooldownMs > 0 && now - (voiceLastSpoken[key] || 0) < cooldownMs) return;
   voiceLastSpoken[key] = now;
 
   try {
@@ -344,7 +443,8 @@ if ("speechSynthesis" in window) {
 if (els.btnToggleVoice) {
   els.btnToggleVoice.addEventListener("click", () => {
     voiceEnabled = !voiceEnabled;
-    els.btnToggleVoice.textContent = voiceEnabled ? "🔊 Giọng nói: BẬT" : "🔇 Giọng nói: TẮT";
+    els.btnToggleVoice.textContent = voiceEnabled ? "🔊 Giọng nói bật" : "🔇 Giọng nói tắt";
+    els.btnToggleVoice.setAttribute("aria-pressed", String(voiceEnabled));
     els.btnToggleVoice.className = voiceEnabled ? "btn-success" : "";
     if (!voiceEnabled && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -363,6 +463,17 @@ function setCardTone(cardEl, tone) {
   if (!cardEl) return;
   cardEl.classList.remove("card-safe", "card-warn", "card-danger");
   if (tone) cardEl.classList.add(tone);
+}
+
+function setOverview(level, detail) {
+  if (!demoMode && level === "safe" && !["water", "soil", "accel"].every((key) => readings.has(key))) {
+    level = "wait";
+    detail = "Chưa đủ số đo nước, độ ẩm đất và rung chấn.";
+  }
+  const titles = { safe: "AN TOÀN", warn: "CHÚ Ý", danger: "NGUY HIỂM", wait: "CHỜ DỮ LIỆU" };
+  els.overview.dataset.level = level;
+  if (els.overviewTitle.textContent !== titles[level]) els.overviewTitle.textContent = titles[level];
+  els.overviewDetail.textContent = (demoMode ? "Mô phỏng · " : "") + detail;
 }
 
 function renderTelemetry(data) {
@@ -393,6 +504,26 @@ function renderTelemetry(data) {
   const isVibDanger = data.hasRobotAccel ? (vibOk && accel >= 2.5) : (vibrationStatus === "DANGER");
   const isDanger = isWaterDanger || isSoilDanger || isAiDanger || isVibDanger;
   const status = data.status || (isDanger ? "DANGER" : (isSoilWarn ? "WARNING" : "SAFE"));
+
+  const dangerReasons = [
+    isWaterDanger && "Phát hiện ngập nước",
+    isSoilDanger && "Đất bão hòa",
+    isVibDanger && "Rung chấn mạnh",
+    isAiDanger && "Cảnh báo từ AI hoặc trạm"
+  ].filter(Boolean);
+  const warnings = [
+    isSoilWarn && "Độ ẩm đất cao",
+    !vibOk ? "Tạm ngưng đo rung" : (accel >= 1.2 && "Rung chấn nhẹ"),
+    dist < 25 && "Vật cản ở gần"
+  ].filter(Boolean);
+
+  if (isDanger || status === "DANGER") {
+    setOverview("danger", dangerReasons.join(" · ") || "Trạm phát cảnh báo nguy hiểm.");
+  } else if (warnings.length || status === "WARNING") {
+    setOverview("warn", warnings.join(" · ") || "Cần theo dõi thêm.");
+  } else {
+    setOverview("safe", "Chưa phát hiện dấu hiệu bất thường.");
+  }
 
   const viWater = toViWaterStatus(isWaterDanger);
   const viSoil = toViSoilStatus(isSoilDanger, isSoilWarn);
@@ -463,9 +594,32 @@ function renderTelemetry(data) {
 
   // 4. Siêu âm & chế độ
   els.valDist.textContent = dist >= 400 ? "> 400 cm" : `${dist} cm`;
-  els.valMode.textContent = mode;
+  els.valMode.textContent = mode === "AUTO" ? "Tự hành" : "Thủ công";
   els.valMoving.textContent = moving ? "Đang chạy" : "Đang dừng";
   setCardTone(els.cardDist, dist < 25 ? "card-warn" : "card-safe");
+
+  // Không biến giá trị khởi tạo thành số đo thật khi một nhánh chưa trả dữ liệu
+  if (!demoMode) {
+    if (!readings.has("water") && !data.hasWaterStatus) {
+      els.valWater.textContent = "--";
+      els.valWater.style.color = "var(--muted)";
+      els.subWater.textContent = "Chờ cảm biến nước";
+      setCardTone(els.cardWater, "");
+    }
+    if (!readings.has("soil")) {
+      els.valSoil.textContent = "-- %";
+      if (!data.hasSoilStatus) els.subSoil.textContent = "Chờ độ ẩm đất";
+    }
+    if (!readings.has("accel") && !vibrationStatus) {
+      els.valAccel.textContent = "-- m/s²";
+      els.valAccel.style.color = "var(--muted)";
+      els.subAccel.textContent = "Chờ cảm biến rung";
+      setCardTone(els.cardAccel, "");
+    }
+    if (!readings.has("dist")) {
+      els.valDist.textContent = "-- cm";
+    }
+  }
 
   const aiNoteRaw = String(data.aiNote || "").trim();
   const aiNote = sanitizeViText(aiNoteRaw);
@@ -476,7 +630,7 @@ function renderTelemetry(data) {
   if (!isAnyAiRunning() && els.aiOverlay) {
     els.aiOverlay.textContent = isAiDanger
       ? (aiNote ? `AI: ⚠️ ${aiNote}` : "AI: ⚠️ NGUY HIỂM!")
-      : "AI: Không có người (Bình thường)";
+      : "AI đang tắt";
     els.aiOverlay.style.borderColor = isAiDanger ? "#ef4444" : "#22c55e";
   }
 
@@ -493,32 +647,86 @@ function renderTelemetry(data) {
   // Cập nhật vùng cảnh báo sạt lở 500m trên bản đồ Leaflet
   updateDangerCircle(isSoilDanger || isAiDanger);
 
-  // Đọc cảnh báo tiếng Việt rõ ràng (giữ cơ chế cooldown chống lặp tiếng)
+  // Đọc cảnh báo tiếng Việt rõ ràng & chống spam khi ngập/nguy hiểm kéo dài
+  const nowMs = Date.now();
+  const waterJustEntered = isWaterDanger && !alertSpamState.prevWaterDanger;
+  const waterJustCleared = !isWaterDanger && alertSpamState.prevWaterDanger;
+  const soilJustEntered = isSoilDanger && !alertSpamState.prevSoilDanger;
+  const vibJustEntered = isVibDanger && !alertSpamState.prevVibDanger;
+  const aiJustEntered = isAiDanger && !alertSpamState.prevAiDanger;
+
+  if (waterJustCleared) {
+    voiceLastSpoken.water = 0;
+  }
+
   if (isAiDanger || isWaterDanger || isSoilDanger || isVibDanger) {
     if (isPersonNote) {
-      speakVietnamese(MSG_PERSON_VOICE, "person");
+      speakVietnamese(MSG_PERSON_VOICE, "person", false, VOICE_COOLDOWN_MS);
     } else if (isWaterDanger) {
-      speakVietnamese(MSG_WATER_VOICE, "water");
+      speakVietnamese(MSG_WATER_VOICE, "water", false, waterJustEntered ? 0 : SENSOR_VOICE_REMIND_MS);
     } else if (isVibDanger) {
-      speakVietnamese(MSG_COLLAPSE_VOICE, "landslide");
+      speakVietnamese(MSG_COLLAPSE_VOICE, "landslide", false, vibJustEntered ? 0 : SENSOR_VOICE_REMIND_MS);
     } else if (isLandslideNote || isSoilDanger) {
-      speakVietnamese(MSG_LANDSLIDE_VOICE, "landslide");
+      speakVietnamese(MSG_LANDSLIDE_VOICE, "landslide", false, (soilJustEntered || aiJustEntered) ? 0 : SENSOR_VOICE_REMIND_MS);
     } else {
-      speakVietnamese(MSG_DANGER_VOICE, "danger");
+      speakVietnamese(MSG_DANGER_VOICE, "danger", false, SENSOR_VOICE_REMIND_MS);
     }
   }
 
-  if (status === "DANGER") {
-    const aiTextVi = isAiDanger
-      ? (aiNote ? `NGUY HIỂM (${aiNote})` : "NGUY HIỂM")
-      : "BÌNH THƯỜNG";
-    showPopup(`🚨 NGUY HIỂM: Nước: ${viWater} | Đất: ${soil}% (${viSoil}) | Rung: ${viVib} | AI: ${aiTextVi}`);
+  const dangerKey = [
+    isWaterDanger ? "W" : "",
+    isSoilDanger ? "S" : "",
+    isVibDanger ? "V" : "",
+    isAiDanger ? ("A:" + aiNote) : ""
+  ].filter(Boolean).join("|");
+
+  if (status === "DANGER" || isDanger) {
+    if (dangerKey !== alertSpamState.lastDangerKey || (nowMs - alertSpamState.lastDangerPopupMs) >= POPUP_DANGER_REMIND_MS) {
+      const aiTextVi = isAiDanger
+        ? (aiNote ? `NGUY HIỂM (${aiNote})` : "NGUY HIỂM")
+        : "BÌNH THƯỜNG";
+      showPopup(`🚨 NGUY HIỂM: Nước: ${viWater} | Đất: ${soil}% (${viSoil}) | Rung: ${viVib} | AI: ${aiTextVi}`);
+      alertSpamState.lastDangerKey = dangerKey;
+      alertSpamState.lastDangerPopupMs = nowMs;
+    }
+  } else {
+    if (waterJustCleared) {
+      showPopup("✅ Mực nước đã trở lại trạng thái AN TOÀN.");
+    }
+    alertSpamState.lastDangerKey = "";
+    alertSpamState.lastDangerPopupMs = 0;
   }
 
-  // Cập nhật biểu đồ & bảng lịch sử (Việt hóa hoàn toàn)
+  // Cập nhật biểu đồ & bảng lịch sử (Việt hóa hoàn toàn; chưa có độ ẩm đất thì hiện --, không hiện --%)
   const statusVi = toViStatus(status);
-  pushChartPoint(nowStr, soil, vibOk ? accel : 0);
-  appendLogRow({ time: nowStr, soil, accel: accel.toFixed(2), water: viWater, dist, status, statusVi });
+  const measuredSoil = demoMode || readings.has("soil");
+  const measuredAccel = demoMode || readings.has("accel");
+  if (measuredSoil || measuredAccel) {
+    pushChartPoint(nowStr, measuredSoil ? soil : null, measuredAccel ? (vibOk ? accel : 0) : null);
+  }
+  const logSignature = `${status}|${isWaterDanger ? 1 : 0}|${viSoil}|${viVib}|${isAiDanger ? 1 : 0}`;
+  if (
+    (demoMode || isDanger || (measuredSoil && measuredAccel && readings.has("water"))) &&
+    (logSignature !== alertSpamState.lastLogSignature || (nowMs - alertSpamState.lastLogMs) >= LOG_SAME_STATE_INTERVAL_MS)
+  ) {
+    appendLogRow({
+      time: nowStr,
+      soil: measuredSoil ? soil : "--",
+      accel: measuredAccel ? accel.toFixed(2) : "--",
+      water: (demoMode || readings.has("water") || data.hasWaterStatus) ? viWater : "--",
+      dist: (demoMode || readings.has("dist")) ? dist : "--",
+      status,
+      statusVi
+    });
+    alertSpamState.lastLogSignature = logSignature;
+    alertSpamState.lastLogMs = nowMs;
+  }
+
+  alertSpamState.prevWaterDanger = isWaterDanger;
+  alertSpamState.prevSoilDanger = isSoilDanger;
+  alertSpamState.prevVibDanger = isVibDanger;
+  alertSpamState.prevAiDanger = isAiDanger;
+  alertSpamState.prevStatus = status;
 }
 
 function appendLogRow(entry) {
@@ -526,11 +734,14 @@ function appendLogRow(entry) {
   if (experimentLogs.length > 100) experimentLogs.pop();
 
   const statusVi = entry.statusVi || toViStatus(entry.status);
+  const soilText = typeof entry.soil === "number" && Number.isFinite(entry.soil)
+    ? `${entry.soil}%`
+    : (entry.soil ? String(entry.soil) : "--");
   const tagClass = entry.status === "DANGER" ? "tag-danger" : (entry.status === "WARNING" ? "tag-warn" : "tag-safe");
   const tr = document.createElement("tr");
   tr.innerHTML = `
     <td>${entry.time}</td>
-    <td>${entry.soil}%</td>
+    <td>${soilText}</td>
     <td>${entry.accel}</td>
     <td>${entry.water}</td>
     <td><span class="tag ${tagClass}">${statusVi}</span></td>
@@ -541,28 +752,404 @@ function appendLogRow(entry) {
   }
 }
 
-// ===================== 5. BẢN ĐỒ LEAFLET & SƠ TÁN OSRM =====================
+// ===================== 5. BẢN ĐỒ LEAFLET & SƠ TÁN OSRM (QUẢNG UYÊN + TỰ GỢI Ý GẦN BẠN) =====================
 let map = null;
+let stationMarker = null;
 let dangerCircle = null;
 let userMarker = null;
+let userAccuracyCircle = null;
 let routePolyline = null;
+let geoWatchId = null;
+let lastUserPos = null;
+let lastRouteOrigin = null;
+let lastRouteFetchMs = 0;
+let evacuationActive = false;
+
+let dynamicSafePoints = [];
+let nearbyMarkers = [];
+let lastNearbyQueryPos = null;
+let lastNearbyQueryMs = 0;
+let nearbyQueryPromise = null;
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function classifyOsmAmenity(amenity) {
+  switch (String(amenity || "").toLowerCase()) {
+    case "hospital":
+    case "clinic":
+      return { icon: "🏥", label: "Cơ sở y tế / Bệnh viện" };
+    case "school":
+      return { icon: "🏫", label: "Trường học — Điểm tập kết" };
+    case "townhall":
+      return { icon: "🏛️", label: "UBND / Trụ sở hành chính" };
+    case "community_centre":
+      return { icon: "🏠", label: "Nhà văn hóa cộng đồng" };
+    case "police":
+    case "fire_station":
+      return { icon: "🚒", label: "Công an / Cứu hộ" };
+    default:
+      return { icon: "🛡️", label: "Điểm tập kết an toàn" };
+  }
+}
+
+function getAllCandidateSafePoints() {
+  const merged = [...dynamicSafePoints];
+  SAFE_POINTS.forEach((pt) => {
+    const dup = merged.some(
+      (m) => haversineKm(m.coords[0], m.coords[1], pt.coords[0], pt.coords[1]) < 0.08
+    );
+    if (!dup) merged.push(pt);
+  });
+  return merged;
+}
+
+function getSelectedSafePoint(userLat, userLng) {
+  const candidates = getAllCandidateSafePoints();
+  const ranked = candidates.map((pt) => ({
+    ...pt,
+    distKm: haversineKm(userLat, userLng, pt.coords[0], pt.coords[1])
+  })).sort((a, b) => a.distKm - b.distKm);
+
+  const nearest = ranked[0];
+  const selectedId = els.selectSafePoint ? els.selectSafePoint.value : "auto";
+  const chosen = selectedId !== "auto" ? ranked.find((pt) => pt.id === selectedId) : null;
+  const target = chosen || nearest;
+  return { target, directKm: target.distKm, nearest, ranked };
+}
+
+function renderNearbySafePointMarkers() {
+  if (!map || typeof L === "undefined") return;
+  nearbyMarkers.forEach((m) => map.removeLayer(m));
+  nearbyMarkers = [];
+  dynamicSafePoints.forEach((pt) => {
+    const marker = L.marker(pt.coords, {
+      icon: createMapPinIcon("nearby", pt.icon),
+      zIndexOffset: 350
+    })
+      .addTo(map)
+      .bindTooltip(`${pt.name} (Gần bạn)`, { direction: "top", offset: [0, -14] })
+      .bindPopup(
+        `<b>${pt.icon} Điểm an toàn gợi ý gần bạn</b><br>${pt.name}<br>${pt.note}<br>Tọa độ: ${pt.coords[0].toFixed(5)}, ${pt.coords[1].toFixed(5)}`
+      );
+    nearbyMarkers.push(marker);
+  });
+}
+
+function refreshSafePointSelect(userLat, userLng) {
+  const sel = els.selectSafePoint;
+  if (!sel) return;
+  const prevVal = sel.value || "auto";
+  sel.replaceChildren();
+
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "auto";
+  autoOpt.textContent = "🎯 Tự động tìm điểm an toàn gần bạn nhất (≤ 5 km)";
+  sel.appendChild(autoOpt);
+
+  if (dynamicSafePoints.length > 0) {
+    const nearGroup = document.createElement("optgroup");
+    nearGroup.label = "📍 Gợi ý gần vị trí của bạn (≤ 5 km)";
+    dynamicSafePoints.forEach((pt) => {
+      const opt = document.createElement("option");
+      const km = haversineKm(userLat, userLng, pt.coords[0], pt.coords[1]);
+      opt.value = pt.id;
+      opt.textContent = `${pt.icon} ${pt.name} (~${km.toFixed(2)} km)`;
+      nearGroup.appendChild(opt);
+    });
+    sel.appendChild(nearGroup);
+  }
+
+  const quGroup = document.createElement("optgroup");
+  quGroup.label = "🛡️ Khu vực trạm Quảng Uyên";
+  SAFE_POINTS.forEach((pt) => {
+    const opt = document.createElement("option");
+    opt.value = pt.id;
+    opt.textContent = `${pt.icon} ${pt.name}`;
+    quGroup.appendChild(opt);
+  });
+  sel.appendChild(quGroup);
+
+  const hasPrev = Array.from(sel.options).some((o) => o.value === prevVal);
+  sel.value = hasPrev ? prevVal : "auto";
+}
+
+function renderSosNearbyList(userLat, userLng) {
+  const stationDistKm = haversineKm(userLat, userLng, STATION_COORDS[0], STATION_COORDS[1]);
+  if (els.btnGmapsNearby) {
+    const q = encodeURIComponent("trường học OR bệnh viện OR UBND");
+    els.btnGmapsNearby.href = `https://www.google.com/maps/search/${q}/@${userLat.toFixed(5)},${userLng.toFixed(5)},14z`;
+    const showGmaps = stationDistKm > MAX_SAFE_EVAC_KM || dynamicSafePoints.length === 0;
+    els.btnGmapsNearby.style.display = showGmaps ? "inline-flex" : "none";
+  }
+
+  if (!els.sosNearbyList) return;
+  const { ranked } = getSelectedSafePoint(userLat, userLng);
+  const nearby = ranked.filter((pt) => pt.distKm <= MAX_SAFE_EVAC_KM).slice(0, 4);
+  els.sosNearbyList.replaceChildren();
+
+  if (nearby.length === 0) {
+    els.sosNearbyList.style.display = "none";
+    return;
+  }
+
+  nearby.forEach((pt) => {
+    const row = document.createElement("div");
+    row.className = "nearby-item";
+
+    const info = document.createElement("div");
+    const title = document.createElement("b");
+    title.textContent = `${pt.icon} ${pt.name}`;
+    const sub = document.createElement("small");
+    sub.textContent = `${pt.note} • Cách ~${pt.distKm.toFixed(2)} km`;
+    info.append(title, sub);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-primary";
+    btn.textContent = "🗺️ Chỉ đường";
+    btn.addEventListener("click", async () => {
+      if (els.selectSafePoint) els.selectSafePoint.value = pt.id;
+      if (els.sosModal) els.sosModal.classList.remove("open");
+      await drawEvacuationRoute(userLat, userLng, false);
+      document.getElementById("map")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+
+    row.append(info, btn);
+    els.sosNearbyList.appendChild(row);
+  });
+  els.sosNearbyList.style.display = "flex";
+}
+
+async function discoverNearbySafePoints(lat, lng, force = false) {
+  const sameSpot = lastNearbyQueryPos &&
+    haversineKm(lastNearbyQueryPos[0], lastNearbyQueryPos[1], lat, lng) < 0.5 &&
+    (Date.now() - lastNearbyQueryMs) < 300000;
+  if (!force && sameSpot) return dynamicSafePoints;
+  if (nearbyQueryPromise) return nearbyQueryPromise;
+
+  nearbyQueryPromise = (async () => {
+    const query = `[out:json][timeout:8];(nwr["amenity"~"^(school|hospital|clinic|townhall|community_centre|police|fire_station)$"]["name"](around:5000,${lat},${lng}););out center 30;`;
+    const endpoints = [
+      "https://overpass-api.de/api/interpreter",
+      "https://overpass.kumi.systems/api/interpreter"
+    ];
+    let data = null;
+    for (const endpoint of endpoints) {
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body: "data=" + encodeURIComponent(query),
+          signal: controller ? controller.signal : undefined
+        });
+        if (timer) clearTimeout(timer);
+        if (!res.ok) continue;
+        data = await res.json();
+        if (data && Array.isArray(data.elements)) break;
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        console.warn("Overpass nearby lookup skip:", err?.message || err);
+      }
+    }
+
+    lastNearbyQueryPos = [lat, lng];
+    lastNearbyQueryMs = Date.now();
+    if (!data || !Array.isArray(data.elements)) return dynamicSafePoints;
+
+    const candidates = [];
+    for (const el of data.elements) {
+      const pLat = Number(el.lat ?? el.center?.lat);
+      const pLng = Number(el.lon ?? el.center?.lon);
+      const name = String(el.tags?.name || "").trim();
+      if (!name || !Number.isFinite(pLat) || !Number.isFinite(pLng)) continue;
+      const distKm = haversineKm(lat, lng, pLat, pLng);
+      if (distKm > MAX_SAFE_EVAC_KM) continue;
+
+      const meta = classifyOsmAmenity(el.tags?.amenity);
+      const normName = name.toLowerCase();
+      const dup = candidates.some(
+        (c) => c.normName === normName || haversineKm(c.coords[0], c.coords[1], pLat, pLng) < 0.08
+      ) || SAFE_POINTS.some(
+        (s) => haversineKm(s.coords[0], s.coords[1], pLat, pLng) < 0.08
+      );
+      if (dup) continue;
+
+      candidates.push({
+        id: `osm_${el.type || "n"}_${el.id}`,
+        name,
+        normName,
+        icon: meta.icon,
+        coords: [pLat, pLng],
+        note: meta.label,
+        distKm,
+        isDynamic: true
+      });
+    }
+
+    candidates.sort((a, b) => a.distKm - b.distKm);
+    dynamicSafePoints = candidates.slice(0, 6).map(({ normName, ...rest }) => rest);
+    renderNearbySafePointMarkers();
+    refreshSafePointSelect(lat, lng);
+    return dynamicSafePoints;
+  })().finally(() => {
+    nearbyQueryPromise = null;
+  });
+
+  return nearbyQueryPromise;
+}
+
+function createMapPinIcon(kind, emoji) {
+  return L.divIcon({
+    className: "map-pin-wrap",
+    html: `<div class="map-pin map-pin-${kind}">${emoji}</div>`,
+    iconSize: [34, 34],
+    iconAnchor: [17, 17],
+    popupAnchor: [0, -18]
+  });
+}
+
+function updateUserPositionMarker(lat, lng, accuracy = null, isLive = true) {
+  if (typeof L !== "undefined" && map) {
+    const accText = Number.isFinite(accuracy) && accuracy > 0 ? `<br>Độ chính xác: ±${Math.round(accuracy)} m` : "";
+    const labelTitle = isLive ? "📍 Vị trí hiện tại của bạn" : "📍 Vị trí ước lượng / đã chọn";
+    const popupHtml = `<b>${labelTitle}</b><br>${lat.toFixed(5)}, ${lng.toFixed(5)}${accText}`;
+
+    if (userMarker) {
+      userMarker.setLatLng([lat, lng]).setPopupContent(popupHtml);
+    } else {
+      userMarker = L.marker([lat, lng], {
+        icon: createMapPinIcon("user", "📍"),
+        zIndexOffset: 600
+      })
+        .addTo(map)
+        .bindTooltip("Vị trí của bạn", { direction: "top", offset: [0, -14] })
+        .bindPopup(popupHtml);
+    }
+
+    if (Number.isFinite(accuracy) && accuracy > 0) {
+      const radius = Math.min(accuracy, 300);
+      if (userAccuracyCircle) {
+        userAccuracyCircle.setLatLng([lat, lng]).setRadius(radius);
+      } else {
+        userAccuracyCircle = L.circle([lat, lng], {
+          radius,
+          color: "#38bdf8",
+          fillColor: "#38bdf8",
+          fillOpacity: 0.12,
+          weight: 1
+        }).addTo(map);
+      }
+    } else if (userAccuracyCircle) {
+      map.removeLayer(userAccuracyCircle);
+      userAccuracyCircle = null;
+    }
+  }
+
+  if (els.mapGpsStatus) {
+    const { nearest } = getSelectedSafePoint(lat, lng);
+    const accLabel = Number.isFinite(accuracy) && accuracy > 0 ? ` (±${Math.round(accuracy)} m)` : "";
+    const farHint = nearest.distKm > MAX_SAFE_EVAC_KM ? " — vượt > 5 km (đang quét điểm gần hơn)" : "";
+    els.mapGpsStatus.textContent =
+      `GPS người dùng: ${lat.toFixed(5)}, ${lng.toFixed(5)}${accLabel} • Gần nhất: ${nearest.name} (~${nearest.distKm.toFixed(2)} km)${farHint}`;
+  }
+}
+
+function startUserLocationWatch() {
+  if (!navigator.geolocation) {
+    if (els.mapGpsStatus) {
+      els.mapGpsStatus.textContent = "GPS người dùng: Thiết bị không hỗ trợ định vị trình duyệt.";
+    }
+    return;
+  }
+  if (geoWatchId !== null) {
+    navigator.geolocation.clearWatch(geoWatchId);
+    geoWatchId = null;
+  }
+  geoWatchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      const accuracy = pos.coords.accuracy;
+      lastUserPos = { lat, lng, accuracy, ts: Date.now(), fallback: false };
+      updateUserPositionMarker(lat, lng, accuracy, true);
+
+      const needDiscover = !lastNearbyQueryPos ||
+        haversineKm(lastNearbyQueryPos[0], lastNearbyQueryPos[1], lat, lng) >= 0.5;
+      if (needDiscover) {
+        discoverNearbySafePoints(lat, lng).then(() => {
+          if (lastUserPos) updateUserPositionMarker(lastUserPos.lat, lastUserPos.lng, lastUserPos.accuracy, true);
+        });
+      }
+
+      if (evacuationActive && !adminRoute && map) {
+        const movedKm = lastRouteOrigin
+          ? haversineKm(lastRouteOrigin[0], lastRouteOrigin[1], lat, lng)
+          : 999;
+        if (movedKm >= 0.03 && Date.now() - lastRouteFetchMs >= 8000) {
+          drawEvacuationRoute(lat, lng, false);
+        }
+      }
+    },
+    (err) => {
+      if (els.mapGpsStatus && !lastUserPos) {
+        els.mapGpsStatus.textContent = err?.code === 1
+          ? "GPS người dùng: Chưa được cấp quyền vị trí — bấm \"📍 Vị trí & gợi ý gần tôi\" hoặc bật GPS."
+          : "GPS người dùng: Đang chờ tín hiệu vệ tinh / mạng...";
+      }
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+  );
+}
 
 function initMap() {
-  if (typeof L === "undefined" || map) return;
-  map = L.map("map").setView(STATION_COORDS, 15);
+  if (map) return;
+  const mapEl = document.getElementById("map");
+  if (typeof L === "undefined") {
+    const hint = mapEl.querySelector(".meta");
+    if (hint) hint.textContent = "Không tải được bản đồ. Hãy kiểm tra mạng.";
+    return;
+  }
+  mapEl.replaceChildren();
+  map = L.map("map", { zoomControl: false }).setView(STATION_COORDS, 15);
+  L.control.zoom({ zoomInTitle: "Phóng to", zoomOutTitle: "Thu nhỏ" }).addTo(map);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    attribution: "&copy; OpenStreetMap contributors"
+    attribution: "&copy; cộng đồng OpenStreetMap"
   }).addTo(map);
 
-  L.marker(STATION_COORDS)
+  stationMarker = L.marker(STATION_COORDS, {
+    icon: createMapPinIcon("station", "🤖"),
+    zIndexOffset: 500
+  })
     .addTo(map)
-    .bindPopup("<b>📍 Trạm quan trắc PWA-LINK</b><br>Tọa độ: 22.666, 106.200")
+    .bindTooltip("Trạm / Robot PWA-LINK", { direction: "top", offset: [0, -14] })
+    .bindPopup(
+      `<b>🤖 Trạm quan trắc &amp; Robot PWA-LINK</b><br>Khu vực THPT Quảng Uyên, Cao Bằng<br>Tọa độ: ${STATION_COORDS[0].toFixed(4)}, ${STATION_COORDS[1].toFixed(4)}`
+    )
     .openPopup();
 
-  L.marker(SAFE_POINT_COORDS)
-    .addTo(map)
-    .bindPopup("<b>🏫 Điểm an toàn (Trường học)</b><br>Tọa độ: 22.670, 106.210");
+  SAFE_POINTS.forEach((pt) => {
+    L.marker(pt.coords, {
+      icon: createMapPinIcon("safe", pt.icon),
+      zIndexOffset: 300
+    })
+      .addTo(map)
+      .bindTooltip(pt.name, { direction: "top", offset: [0, -14] })
+      .bindPopup(`<b>${pt.icon} Điểm an toàn: ${pt.name}</b><br>${pt.note}<br>Tọa độ: ${pt.coords[0].toFixed(4)}, ${pt.coords[1].toFixed(4)}`);
+  });
+
+  startUserLocationWatch();
 }
 
 function updateDangerCircle(isDanger) {
@@ -577,7 +1164,7 @@ function updateDangerCircle(isDanger) {
         weight: 2
       })
         .addTo(map)
-        .bindPopup("⚠️ <b>VÙNG CẢNH BÁO SẠT LỞ (500m)</b><br>Sơ tán ngay tới Trường học!");
+        .bindPopup("⚠️ <b>VÙNG CẢNH BÁO SẠT LỞ (500m)</b><br>Sơ tán ngay tới điểm an toàn gần nhất tại Quảng Uyên!");
     }
   } else if (dangerCircle) {
     map.removeLayer(dangerCircle);
@@ -585,60 +1172,175 @@ function updateDangerCircle(isDanger) {
   }
 }
 
-async function drawEvacuationRoute(userLat, userLng) {
-  if (!map || typeof L === "undefined") return;
+let adminRoute = false;
+let routeVersion = 0;
+const stationInfo = els.mapRouteInfo.textContent;
 
-  if (userMarker) map.removeLayer(userMarker);
-  userMarker = L.marker([userLat, userLng])
-    .addTo(map)
-    .bindPopup(`<b>🆘 Vị trí của bạn</b><br>${userLat.toFixed(5)}, ${userLng.toFixed(5)}`)
-    .openPopup();
+function buildTooFarMessage(targetName, distanceKm, nearest, stationDistKm) {
+  const altHint = nearest && nearest.distKm <= MAX_SAFE_EVAC_KM && nearest.name !== targetName
+    ? ` Điểm gần bạn hơn: "${nearest.name}" (~${nearest.distKm.toFixed(2)} km).`
+    : " Chưa tìm thấy điểm an toàn công cộng được gắn nhãn trong bán kính 5 km quanh bạn — hãy di chuyển tới khu vực cao ráo, trường học/UBND gần nhất, bấm nút tìm quanh tôi trên Google Maps hoặc gọi ngay 114 / 115 để được cứu hộ!";
+  const stationHint = stationDistKm > MAX_SAFE_EVAC_KM
+    ? ` (Bạn đang cách trạm Quảng Uyên ~${stationDistKm.toFixed(1)} km.)`
+    : "";
+  return `⚠️ Khoảng cách tới "${targetName}" là ${distanceKm.toFixed(1)} km (> ${MAX_SAFE_EVAC_KM} km). Không hướng dẫn đi bộ đường dài.${stationHint}${altHint}`;
+}
+
+async function drawEvacuationRoute(userLat, userLng, fromAdmin = false) {
+  adminRoute = fromAdmin;
+  evacuationActive = !fromAdmin;
+  const version = ++routeVersion;
+  lastRouteOrigin = [userLat, userLng];
+  lastRouteFetchMs = Date.now();
+
+  if (els.mapRouteInfo) els.mapRouteInfo.classList.remove("warn-far");
+
+  // Nếu người dùng ở nơi khác hoặc chưa quét quanh vị trí này, tự tìm trường học/bệnh viện/UBND ≤ 5 km trước khi chỉ đường
+  const needScan = !fromAdmin && (
+    !lastNearbyQueryPos ||
+    haversineKm(lastNearbyQueryPos[0], lastNearbyQueryPos[1], userLat, userLng) >= 0.5
+  );
+  if (needScan) {
+    const scanText = "🔎 Đang tìm trường học, bệnh viện, UBND gần vị trí của bạn (≤ 5 km)...";
+    if (els.sosRouteSummary) els.sosRouteSummary.textContent = scanText;
+    if (els.mapRouteInfo) els.mapRouteInfo.textContent = scanText;
+    await discoverNearbySafePoints(userLat, userLng);
+    if (version !== routeVersion) return;
+  }
+
+  const { target, directKm, nearest } = getSelectedSafePoint(userLat, userLng);
+  const stationDistKm = haversineKm(userLat, userLng, STATION_COORDS[0], STATION_COORDS[1]);
+  renderSosNearbyList(userLat, userLng);
+
+  if (!map || typeof L === "undefined") {
+    els.sosRouteSummary.textContent = "Bản đồ chưa sẵn sàng. Không thể tính đường sơ tán.";
+    return;
+  }
+
+  updateUserPositionMarker(
+    userLat,
+    userLng,
+    fromAdmin ? null : (lastUserPos?.accuracy ?? null),
+    !fromAdmin
+  );
+  if (userMarker) userMarker.openPopup();
 
   if (routePolyline) {
     map.removeLayer(routePolyline);
     routePolyline = null;
   }
 
-  const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${userLng},${userLat};${SAFE_POINT_COORDS[1]},${SAFE_POINT_COORDS[0]}?overview=full&geometries=geojson`;
+  // Bảo vệ khoảng cách > 5 km: không dẫn người dân đi bộ 25–30 km
+  if (directKm > MAX_SAFE_EVAC_KM) {
+    const farMsg = buildTooFarMessage(target.name, directKm, nearest, stationDistKm);
+    els.sosRouteSummary.textContent = farMsg;
+    els.mapRouteInfo.textContent = farMsg;
+    els.mapRouteInfo.classList.add("warn-far");
+    showPopup(farMsg);
+    map.fitBounds([[userLat, userLng], target.coords], { padding: [36, 36], maxZoom: 14 });
+    return;
+  }
+
+  const prefixNote = stationDistKm > MAX_SAFE_EVAC_KM
+    ? `📍 Bạn cách trạm Quảng Uyên ~${stationDistKm.toFixed(1)} km • `
+    : "";
+
+  const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${userLng},${userLat};${target.coords[1]},${target.coords[0]}?overview=full&geometries=geojson`;
   try {
     const res = await fetch(osrmUrl);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
+    if (version !== routeVersion) return;
     const route = json.routes && json.routes[0];
     if (!route || !route.geometry || !route.geometry.coordinates) {
       throw new Error("Không tìm thấy tuyến đường OSRM");
     }
+
+    const routeKm = route.distance / 1000;
+    if (routeKm > MAX_SAFE_EVAC_KM) {
+      const farRoadMsg = buildTooFarMessage(target.name, routeKm, nearest, stationDistKm);
+      els.sosRouteSummary.textContent = farRoadMsg;
+      els.mapRouteInfo.textContent = farRoadMsg;
+      els.mapRouteInfo.classList.add("warn-far");
+      showPopup(farRoadMsg);
+      map.fitBounds([[userLat, userLng], target.coords], { padding: [36, 36], maxZoom: 14 });
+      return;
+    }
+
     const latLngs = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
     routePolyline = L.polyline(latLngs, {
       color: "#22c55e",
       weight: 5,
-      opacity: 0.9
+      opacity: 0.92
     }).addTo(map);
-    map.fitBounds(routePolyline.getBounds(), { padding: [32, 32] });
+    map.fitBounds(routePolyline.getBounds(), { padding: [34, 34] });
 
-    const km = (route.distance / 1000).toFixed(2);
     const mins = Math.max(1, Math.round(route.duration / 60));
-    const msg = `🛣️ Tuyến sơ tán tới Trường học: ~${km} km (~${mins} phút)`;
+    const msg = `${prefixNote}🛣️ Tuyến sơ tán gần bạn tới ${target.name}: ~${routeKm.toFixed(2)} km (~${mins} phút)`;
     els.sosRouteSummary.textContent = msg;
     els.mapRouteInfo.textContent = msg;
   } catch (err) {
+    if (version !== routeVersion) return;
     console.warn("OSRM fallback:", err);
-    routePolyline = L.polyline([[userLat, userLng], SAFE_POINT_COORDS], {
+    routePolyline = L.polyline([[userLat, userLng], target.coords], {
       color: "#f59e0b",
       weight: 4,
       dashArray: "8, 8"
     }).addTo(map);
-    map.fitBounds(routePolyline.getBounds(), { padding: [32, 32] });
-    const msg = "⚠️ OSRM tạm gián đoạn — Đang hiển thị hướng thẳng tới Trường học (22.670, 106.210).";
+    map.fitBounds(routePolyline.getBounds(), { padding: [34, 34] });
+    const msg = `${prefixNote}⚠️ OSRM tạm gián đoạn — Hướng thẳng tới ${target.name} (~${directKm.toFixed(2)} km).`;
     els.sosRouteSummary.textContent = msg;
     els.mapRouteInfo.textContent = msg;
   }
 }
 
+if (els.selectSafePoint) {
+  els.selectSafePoint.addEventListener("change", () => {
+    if (lastRouteOrigin && (evacuationActive || routePolyline)) {
+      drawEvacuationRoute(lastRouteOrigin[0], lastRouteOrigin[1], adminRoute);
+    } else if (lastUserPos) {
+      updateUserPositionMarker(lastUserPos.lat, lastUserPos.lng, lastUserPos.accuracy, true);
+    }
+  });
+}
+
+if (els.btnLocateMe) {
+  els.btnLocateMe.addEventListener("click", async () => {
+    startUserLocationWatch();
+    const pos = await getCurrentPositionSafe();
+    updateUserPositionMarker(pos.lat, pos.lng, lastUserPos?.accuracy ?? null, !pos.fallback);
+    if (map) {
+      map.setView([pos.lat, pos.lng], 15);
+      userMarker?.openPopup();
+    }
+    if (pos.fallback) {
+      showPopup("⚠️ Trình duyệt chưa cấp quyền GPS — đang hiển thị vị trí mặc định gần THPT Quảng Uyên.");
+      return;
+    }
+    const found = await discoverNearbySafePoints(pos.lat, pos.lng, true);
+    updateUserPositionMarker(pos.lat, pos.lng, lastUserPos?.accuracy ?? null, true);
+    if (found.length > 0) {
+      showPopup(`📍 Đã gợi ý ${found.length} điểm an toàn trong bán kính 5 km quanh bạn!`);
+    }
+  });
+}
+
+window.addEventListener("pagehide", () => {
+  if (geoWatchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(geoWatchId);
+    geoWatchId = null;
+  }
+});
+
 // ===================== 6. KẾT NỐI FIREBASE, AUTH & SOS =====================
 function resetCardsToStandby(msg) {
+  resetAlertSpamState();
+  setOverview("wait", readDenied ? "Firebase chưa cấp quyền đọc dữ liệu. Kiểm tra quyền truy cập của khách." : msg);
+  if (manualLandslideAlert || tmHazardDetected || liveState.aiAlert === "DANGER") {
+    setOverview("danger", "Có cảnh báo từ trạm hoặc AI. Đang chờ số đo mới.");
+  }
   setCardTone(els.cardWater, "");
-  els.valWater.textContent = "CHỜ ESP32";
+  els.valWater.textContent = "--";
   els.valWater.style.color = "var(--muted)";
   els.subWater.textContent = msg;
 
@@ -649,13 +1351,13 @@ function resetCardsToStandby(msg) {
   els.subSoil.textContent = msg;
 
   setCardTone(els.cardAccel, "");
-  els.valAccel.textContent = "--";
+  els.valAccel.textContent = "-- m/s²";
   els.valAccel.style.color = "var(--muted)";
   els.subAccel.textContent = msg;
 
   setCardTone(els.cardDist, "");
   els.valDist.textContent = "-- cm";
-  els.valMode.textContent = "CHỜ KẾT NỐI";
+  els.valMode.textContent = "--";
   els.valMoving.textContent = "Chờ kết nối";
 
   if (!isAnyAiRunning() && els.aiOverlay) {
@@ -668,20 +1370,28 @@ function resetCardsToStandby(msg) {
 function setEspStatus(online, customText) {
   if (online) {
     els.espStatusBadge.className = "pill pill-online";
-    els.espStatusBadge.textContent = customText || "🟢 Robot/ESP32: ĐANG BẬT";
+    els.espStatusBadge.textContent = customText || "ESP32 · Đã kết nối";
+    updateCtrlHardwareStatus();
     return;
   }
   els.espStatusBadge.className = "pill pill-offline";
-  els.espStatusBadge.textContent = customText || "🔴 Robot/ESP32: ĐANG TẮT";
+  els.espStatusBadge.textContent = customText || "ESP32 · Chưa có tín hiệu";
+  updateCtrlHardwareStatus();
   if (!demoMode) {
-    resetCardsToStandby("ESP32 đang tắt — Chờ bật nguồn...");
+    resetCardsToStandby("Chưa nhận được tín hiệu ESP32");
   }
 }
 
 function scheduleTelemetryRender() {
   clearTimeout(renderTimer);
   renderTimer = setTimeout(() => {
-    if (!demoMode && espOnline && hasFreshTelemetry) renderTelemetry({ ...liveState });
+    if (demoMode) return;
+    if (espOnline && hasFreshTelemetry) renderTelemetry({ ...liveState });
+    else if (manualLandslideAlert || tmHazardDetected || liveState.aiAlert === "DANGER") {
+      setOverview("danger", "Có cảnh báo từ trạm hoặc AI. Đang chờ số đo mới.");
+    } else if (els.overview.dataset.level === "danger") {
+      setOverview("wait", "Đang chờ tín hiệu từ trạm quan trắc.");
+    }
   }, 50);
 }
 
@@ -691,7 +1401,7 @@ function markEspAlive(customText, freshTelemetry = false) {
   if (!demoMode) {
     setEspStatus(true, customText);
     if (!hasFreshTelemetry) {
-      resetCardsToStandby("ESP32 đã online — Đang chờ dữ liệu UART từ Arduino UNO...");
+      resetCardsToStandby("Đang chờ dữ liệu từ Arduino UNO");
     }
   }
   clearTimeout(espWatchdogTimer);
@@ -707,149 +1417,146 @@ function attachTelemetryListeners() {
   if (telemetryBound || !db) return;
   telemetryBound = true;
 
-  const markOnline = () => {
-    if (!demoMode) setConnectionBadge("online", "Trực tuyến: Firebase RTDB");
-  };
-  const onDbError = (err) => {
-    console.error("Firebase listener error:", err);
-    setConnectionBadge("offline", "Lỗi Firebase — Kiểm tra Rules/Auth");
+  readDenied = false;
+  updateConnection();
+  const listen = (path, handler) => {
+    const stop = onValue(ref(db, path), handler, (err) => {
+      console.warn("Không đọc được " + path, err);
+      if (path.startsWith("sensor/") || path === "esp_cam/stream_url") return;
+      readDenied = true;
+      updateConnection();
+      if (!demoMode && !hasFreshTelemetry) resetCardsToStandby("Chưa nhận được dữ liệu");
+    });
+    telemetryStops.push(stop);
   };
 
-  onValue(ref(db, "esp_status"), (snap) => {
-    markOnline();
+  listen("esp_status", (snap) => {
     const val = snap.val();
     const hb = val && typeof val === "object" ? (val.heartbeat_ms ?? null) : null;
     if (!initialHbLoaded) {
       initialHbLoaded = true;
       lastHeartbeatMs = hb;
       lastUartOk = val && typeof val === "object" ? val.uart_ok : null;
+      updateCtrlHardwareStatus();
       return;
     }
     if (hb !== null && hb !== lastHeartbeatMs) {
       lastHeartbeatMs = hb;
       lastUartOk = val.uart_ok;
       if (val.uart_ok === false) hasFreshTelemetry = false;
-      const label = val.uart_ok === false
-        ? "🟢 ESP32: ĐANG BẬT (Chờ UNO UART)"
-        : "🟢 Robot/ESP32: ĐANG BẬT";
+      const label = val.uart_ok === false ? "ESP32 · Chờ UNO" : "ESP32 · Đã kết nối";
       markEspAlive(label, val.uart_ok === true);
+      updateCtrlHardwareStatus();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "sensors/timestamp"), (snap) => {
-    markOnline();
+  listen("sensors/timestamp", (snap) => {
     const ts = snap.val();
     if (!initialTsLoaded) {
       initialTsLoaded = true;
       lastTimestamp = ts;
-      if (!espOnline) setEspStatus(false, "🔴 Robot/ESP32: ĐANG TẮT");
+      if (!espOnline) setEspStatus(false, "ESP32 · Chưa có tín hiệu");
       return;
     }
     if (ts !== null && ts !== lastTimestamp) {
       lastTimestamp = ts;
-      markEspAlive("🟢 Robot/ESP32: ĐANG BẬT", true);
+      markEspAlive("ESP32 · Đã kết nối", true);
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "sensors/soil"), (snap) => {
-    markOnline();
+  listen("sensors/soil", (snap) => {
     if (snap.val() !== null) {
+      readings.add("soil");
       liveState.soilRaw = Number(snap.val());
       liveState.soil = liveState.soilRaw;
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "sensors/soilStatus"), (snap) => {
-    markOnline();
+  listen("sensors/soilStatus", (snap) => {
     if (snap.val() !== null) {
       liveState.soilStatus = String(snap.val()).toUpperCase();
       liveState.hasSoilStatus = true;
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "sensors/water"), (snap) => {
-    markOnline();
+  listen("sensors/water", (snap) => {
     if (snap.val() !== null) {
+      readings.add("water");
       liveState.waterRaw = Number(snap.val());
       liveState.water = liveState.waterRaw;
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "sensors/waterStatus"), (snap) => {
-    markOnline();
+  listen("sensors/waterStatus", (snap) => {
     if (snap.val() !== null) {
       liveState.waterStatus = String(snap.val()).toUpperCase();
       liveState.hasWaterStatus = true;
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "sensors/accel"), (snap) => {
-    markOnline();
+  listen("sensors/accel", (snap) => {
     if (snap.val() !== null) {
+      readings.add("accel");
       liveState.accel = Number(snap.val());
       liveState.hasRobotAccel = true;
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "alert/ai"), (snap) => {
-    markOnline();
+  listen("alert/ai", (snap) => {
     if (snap.val() !== null) {
       liveState.aiAlert = String(snap.val()).toUpperCase();
       liveState.hasAlertAi = true;
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "alert/note"), (snap) => {
-    markOnline();
+  listen("alert/note", (snap) => {
     if (snap.val() !== null) {
       liveState.aiNote = String(snap.val());
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "esp_cam/stream_url"), (snap) => {
-    const url = snap.val();
-    if (url && els.camUrl && !els.camUrl.value.trim()) {
-      els.camUrl.value = String(url);
-    }
-  }, onDbError);
+  listen("esp_cam/stream_url", (snap) => {
+    stationStream = typeof snap.val() === "string" ? snap.val().trim() : "";
+    if (els.camUrl) els.camUrl.placeholder = stationStream || "Địa chỉ luồng MJPEG của ESP32-CAM";
+    describeCamera();
+  });
 
   // Node dự phòng ở nhánh /sensor (số ít) từ ESP32 hiện tại
-  onValue(ref(db, "sensor/AI"), (snap) => {
-    markOnline();
+  listen("sensor/AI", (snap) => {
     if (snap.val() !== null && !liveState.hasAlertAi) {
       liveState.aiAlert = String(snap.val()).toUpperCase();
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "sensor/vibration"), (snap) => {
-    markOnline();
+  listen("sensor/vibration", (snap) => {
     if (snap.val() !== null) {
       liveState.vibrationStatus = String(snap.val()).toUpperCase();
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
-  onValue(ref(db, "sensor/sound"), (snap) => {
-    markOnline();
+  listen("sensor/sound", (snap) => {
     if (snap.val() !== null) {
       liveState.soundStatus = String(snap.val()).toUpperCase();
       scheduleTelemetryRender();
     }
-  }, onDbError);
+  });
 
   // Giữ tương thích & đọc trực tiếp dữ liệu từ node /robot_data (esp32_s3_gateway.ino)
-  onValue(ref(db, "robot_data"), (snap) => {
-    markOnline();
+  listen("robot_data", (snap) => {
     const val = snap.val();
     if (val && typeof val === "object") {
+      for (const key of ["water", "soil", "accel", "dist"]) {
+        if (val[key] != null && Number.isFinite(Number(val[key]))) readings.add(key);
+      }
       if (val.water !== undefined) {
         liveState.waterRaw = Number(val.water);
         liveState.water = liveState.waterRaw;
@@ -877,7 +1584,10 @@ function attachTelemetryListeners() {
         lastRobotUpdatedMs = val.updated_ms ?? null;
       } else if (val.updated_ms !== undefined && val.updated_ms !== lastRobotUpdatedMs) {
         lastRobotUpdatedMs = val.updated_ms;
-        markEspAlive("🟢 Robot/ESP32: ĐANG BẬT", true);
+        lastRobotDataRecvMs = Date.now();
+        lastCmdAckTimeStr = new Date(lastRobotDataRecvMs).toLocaleTimeString("vi-VN");
+        markEspAlive("ESP32 · Đã kết nối", true);
+        updateCtrlHardwareStatus();
         return;
       }
       scheduleTelemetryRender();
@@ -885,7 +1595,7 @@ function attachTelemetryListeners() {
       initialRobotMsLoaded = true;
       lastRobotUpdatedMs = null;
     }
-  }, onDbError);
+  });
 }
 
 function attachSosListListener() {
@@ -895,6 +1605,7 @@ function attachSosListListener() {
     sosUnsubscribe = null;
   }
   sosUnsubscribe = onValue(ref(db, "sos_alerts"), (snap) => {
+    if (!isCurrentUserAdmin) return;
     const data = snap.val() || {};
     const rows = Object.entries(data).reverse();
     els.sosListTbody.innerHTML = "";
@@ -903,18 +1614,21 @@ function attachSosListListener() {
       return;
     }
     rows.forEach(([id, item]) => {
+      if (!item || typeof item !== "object") return;
       const lat = Number(item.lat || 0);
       const lng = Number(item.lng || 0);
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td>${item.timeLocal || item.time || "--"}</td>
-        <td>${item.email || "Ẩn danh"}</td>
+        <td></td><td></td>
         <td>${lat.toFixed(5)}, ${lng.toFixed(5)}</td>
         <td style="display:flex; gap:6px;">
           <button data-locate="${lat},${lng}" class="btn-primary" style="padding:4px 8px; font-size:11.5px;">🗺️ Định vị</button>
-          <button data-del-sos="${id}" class="btn-danger" style="padding:4px 8px; font-size:11.5px;">🗑️</button>
+          <button data-del-sos="" class="btn-danger" style="padding:4px 8px; font-size:11.5px;">🗑️</button>
         </td>
       `;
+      tr.cells[0].textContent = item.timeLocal || item.time || "--";
+      tr.cells[1].textContent = item.email && item.email !== "anonymous" ? item.email : "Khách";
+      tr.querySelector("[data-del-sos]").dataset.delSos = id;
       els.sosListTbody.appendChild(tr);
     });
   });
@@ -926,7 +1640,7 @@ els.sosListTbody.addEventListener("click", async (e) => {
   if (locateVal) {
     const [lat, lng] = locateVal.split(",").map(Number);
     els.sosListModal.classList.remove("open");
-    await drawEvacuationRoute(lat, lng);
+    await drawEvacuationRoute(lat, lng, true);
     document.getElementById("map").scrollIntoView({ behavior: "smooth", block: "center" });
     return;
   }
@@ -938,36 +1652,61 @@ els.sosListTbody.addEventListener("click", async (e) => {
 
 function getCurrentPositionSafe() {
   return new Promise((resolve) => {
+    if (lastUserPos && (Date.now() - lastUserPos.ts) < 15000) {
+      resolve({ lat: lastUserPos.lat, lng: lastUserPos.lng, fallback: false });
+      return;
+    }
     if (!navigator.geolocation) {
-      resolve({ lat: 22.664, lng: 106.198, fallback: true });
+      resolve({ lat: FALLBACK_USER_COORDS[0], lng: FALLBACK_USER_COORDS[1], fallback: true });
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude, fallback: false }),
-      () => resolve({ lat: 22.664, lng: 106.198, fallback: true }),
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+      (pos) => {
+        lastUserPos = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          ts: Date.now(),
+          fallback: false
+        };
+        resolve({ lat: lastUserPos.lat, lng: lastUserPos.lng, fallback: false });
+      },
+      () => resolve({ lat: FALLBACK_USER_COORDS[0], lng: FALLBACK_USER_COORDS[1], fallback: true }),
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
     );
   });
 }
 
+let sosAttempt = 0;
 async function triggerSOS() {
+  const attempt = ++sosAttempt;
+  els.sosState.textContent = "Đang chuẩn bị gửi SOS…";
   els.sosModal.classList.add("open");
   els.sosCoords.textContent = "Đang định vị GPS của bạn...";
   els.sosRouteSummary.textContent = "Đang tìm đường sơ tán qua OSRM...";
 
   const { lat, lng, fallback } = await getCurrentPositionSafe();
+  if (attempt !== sosAttempt) return;
   els.sosCoords.textContent = fallback
     ? `⚠️ Không lấy được GPS trình duyệt — Dùng tọa độ mặc định gần trạm: ${lat.toFixed(5)}, ${lng.toFixed(5)}`
     : `📍 Tọa độ GPS của bạn: ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
 
   if (db) {
+    els.sosState.textContent = "Đang chờ xác nhận SOS…";
     push(ref(db, "sos_alerts"), {
       lat,
       lng,
       time: new Date().toISOString(),
       timeLocal: new Date().toLocaleString("vi-VN"),
       email: currentUser ? currentUser.email : "anonymous"
-    }).catch((err) => console.error("Push /sos_alerts lỗi:", err));
+    }).then(() => {
+      if (attempt === sosAttempt) els.sosState.textContent = "Đã gửi tín hiệu SOS";
+    }).catch((err) => {
+      console.error("Push /sos_alerts lỗi:", err);
+      if (attempt === sosAttempt) els.sosState.textContent = "Chưa gửi được SOS. Hãy gọi trực tiếp.";
+    });
+  } else {
+    els.sosState.textContent = "Chưa kết nối Firebase. Hãy gọi trực tiếp.";
   }
 
   await drawEvacuationRoute(lat, lng);
@@ -993,177 +1732,174 @@ function formatAuthError(err) {
   if (code === "auth/email-already-in-use") return "Email này đã được đăng ký.";
   if (code === "auth/weak-password") return "Mật khẩu phải có ít nhất 6 ký tự.";
   if (code === "auth/operation-not-allowed") {
-    return "Chưa bật Email/Password trong Firebase Console -> Authentication!";
+    return "Firebase chưa cho phép đăng nhập bằng mật khẩu.";
   }
-  return err?.message || "Đăng nhập thất bại.";
-}
-
-function stopAdminMediaAndAi() {
-  cocoRunning = false;
-  tmRunning = false;
-  aiLoopActive = false;
-  tmPersonDetected = false;
-  tmHazardDetected = false;
-  manualLandslideAlert = false;
-  stopWebcam();
-  clearAiOverlayCanvas();
-  if (els.camImg) {
-    els.camImg.removeAttribute("src");
-    els.camImg.style.display = "none";
-  }
-  if (els.camPlaceholder) els.camPlaceholder.style.display = "block";
-  activeMediaSource = null;
-  if (els.personAlertBadge) els.personAlertBadge.style.display = "none";
-  if (els.btnLoadAi) {
-    els.btnLoadAi.textContent = "🧠 Bật AI Người (COCO-SSD)";
-    els.btnLoadAi.className = "btn-success";
-  }
-  if (els.btnLoadTmAi) {
-    els.btnLoadTmAi.textContent = "🧠 Bật AI Sạt lở";
-    els.btnLoadTmAi.className = "btn-primary";
-  }
-  updateAiModeStatusLabel();
-  if (els.btnTriggerLandslide) {
-    els.btnTriggerLandslide.textContent = "⚠️ KÍCH HOẠT CẢNH BÁO SẠT LỞ";
-    els.btnTriggerLandslide.className = "btn-danger admin-only";
-  }
+  return "Không đăng nhập được. Kiểm tra mạng và thử lại.";
 }
 
 function applyRoleUI(user) {
-  const prevWasAdmin = isCurrentUserAdmin;
-  const prevEmail = lastAppliedUserEmail;
-  const nextEmail = user && user.email ? String(user.email) : "";
+  const wasAdmin = isCurrentUserAdmin;
+  currentUser = user;
+  isCurrentUserAdmin = Boolean(user && isAdminEmail(user.email));
+  document.body.classList.toggle("role-admin", isCurrentUserAdmin);
+  document.body.classList.toggle("role-user", !isCurrentUserAdmin);
+  els.userEmailBadge.textContent = isCurrentUserAdmin ? user.email : "";
 
-  const adminControls = [
-    els.btnViewSos,
-    els.btnTriggerLandslide,
-    els.btnTestVoice,
-    els.btnToggleDemo,
-    els.btnExportCsv,
-    els.btnClearLog
-  ];
-
-  if (!user) {
-    haltAutoControlsOnExit(prevWasAdmin);
-    lastAppliedUserEmail = "";
-    isCurrentUserAdmin = false;
-    document.body.classList.remove("role-admin", "role-user");
-    els.authOverlay.classList.remove("hidden");
-    els.btnLogout.style.display = "none";
-    els.userEmailBadge.style.display = "none";
-    if (els.roleBanner) els.roleBanner.style.display = "none";
-    if (els.sosListModal) els.sosListModal.classList.remove("open");
-    adminControls.forEach((el) => { if (el) el.style.display = "none"; });
-    if (demoMode) stopDemoMode();
-    stopAdminMediaAndAi();
-    if (sosUnsubscribe) {
-      sosUnsubscribe();
-      sosUnsubscribe = null;
-    }
-    return;
-  }
-
-  const email = nextEmail;
-  const isAdmin = isAdminEmail(email);
-  if (!isAdmin || (prevEmail && prevEmail !== email)) {
-    haltAutoControlsOnExit(prevWasAdmin);
-  }
-  lastAppliedUserEmail = email;
-  isCurrentUserAdmin = isAdmin;
-
-  els.authOverlay.classList.add("hidden");
-  document.body.classList.toggle("role-admin", isAdmin);
-  document.body.classList.toggle("role-user", !isAdmin);
-
-  els.userEmailBadge.textContent = isAdmin ? `👑 Admin: ${email}` : `👤 ${email}`;
-  els.userEmailBadge.style.display = "inline-block";
-  els.btnLogout.style.display = "";
-
-  adminControls.forEach((el) => {
-    if (el) el.style.display = isAdmin ? "" : "none";
-  });
-
-  if (els.roleBanner) {
-    els.roleBanner.className = isAdmin
-      ? "role-banner role-banner-admin"
-      : "role-banner role-banner-user";
-    els.roleBanner.textContent = isAdmin
-      ? "👑 Chế độ Quản trị viên — Toàn quyền điều khiển hệ thống"
-      : "👤 Chế độ Người dân — Chỉ xem cảnh báo & gửi SOS khẩn cấp";
-    els.roleBanner.style.display = "flex";
-  }
-
-  if (!isAdmin) {
-    if (demoMode) stopDemoMode();
-    stopAdminMediaAndAi();
-    if (els.sosListModal) els.sosListModal.classList.remove("open");
-    if (sosUnsubscribe) {
-      sosUnsubscribe();
-      sosUnsubscribe = null;
-    }
-  } else {
+  if (isCurrentUserAdmin) {
+    if (els.authOverlay.open) els.authOverlay.close();
     attachSosListListener();
+  } else {
+    if (wasAdmin) {
+      haltAutoControlsOnExit(true);
+      if (demoMode) stopDemoMode();
+      stopCamera();
+      manualLandslideAlert = false;
+      els.btnTriggerLandslide.textContent = "⚠️ KÍCH HOẠT CẢNH BÁO SẠT LỞ";
+      els.btnTriggerLandslide.className = "btn-danger admin-only";
+      els.camUrl.value = "";
+      els.chkAiParallel.checked = false;
+      if (adminRoute) {
+        if (routePolyline) map.removeLayer(routePolyline);
+        routePolyline = null;
+        if (lastUserPos) {
+          updateUserPositionMarker(lastUserPos.lat, lastUserPos.lng, lastUserPos.accuracy, true);
+        } else if (userMarker) {
+          map.removeLayer(userMarker);
+          userMarker = null;
+        }
+        map.setView(STATION_COORDS, 15);
+        els.mapRouteInfo.classList.remove("warn-far");
+        els.mapRouteInfo.textContent = stationInfo;
+        els.sosRouteSummary.textContent = "";
+        adminRoute = false;
+        evacuationActive = false;
+        routeVersion++;
+      }
+    }
+    els.sosListModal.classList.remove("open");
+    els.sosListTbody.replaceChildren();
+    sosUnsubscribe?.();
+    sosUnsubscribe = null;
   }
 
-  setTimeout(() => {
-    if (map) map.invalidateSize();
-    if (sensorChart) sensorChart.resize();
-  }, 220);
+  if (wasAdmin !== isCurrentUserAdmin) {
+    // Firebase hủy listener bị từ chối khi chưa đăng nhập; đăng ký lại khi quyền thay đổi
+    telemetryStops.splice(0).forEach((stop) => stop());
+    telemetryBound = false;
+    clearTimeout(espWatchdogTimer);
+    espOnline = hasFreshTelemetry = initialTsLoaded = initialRobotMsLoaded = initialHbLoaded = false;
+    Object.assign(liveState, emptyState);
+    readings.clear();
+    stationStream = "";
+    setEspStatus(false, "ESP32 · Đang chờ");
+    attachTelemetryListeners();
+    describeCamera();
+  }
+  requestAnimationFrame(() => { map?.invalidateSize(); sensorChart?.resize(); });
 }
 
-function initFirebase() {
-  initMap();
-
-  if (firebaseConfig.apiKey.includes("DAN_WEB_API_KEY")) {
-    setConnectionBadge("demo", "Chưa điền Firebase Key — Tự bật Mô phỏng");
-    isCurrentUserAdmin = true;
-    document.body.classList.add("role-admin");
-    els.authOverlay.classList.add("hidden");
-    startDemoMode();
+els.btnAdminLogin.addEventListener("click", () => {
+  els.authError.textContent = auth ? "" : "Đang chờ kết nối dịch vụ xác thực Firebase.";
+  els.authOverlay.showModal();
+});
+els.btnCloseAuth.addEventListener("click", () => els.authOverlay.close());
+els.authOverlay.addEventListener("close", () => {
+  if (els.authOverlay.open) return;
+  els.authPassword.value = "";
+  els.authError.textContent = "";
+});
+els.authOverlay.addEventListener("cancel", (e) => {
+  if (els.btnLogin.disabled) e.preventDefault();
+});
+els.authForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!auth || !isAdminEmail(els.authEmail.value)) {
+    els.authError.textContent = auth ? "Chỉ tài khoản quản trị được đăng nhập." : "Chưa kết nối Firebase. Hãy kiểm tra mạng.";
     return;
   }
-
+  if (els.btnLogin.disabled) return;
+  els.btnLogin.disabled = els.btnCloseAuth.disabled = true;
+  els.authError.textContent = "";
   try {
-    const app = initializeApp(firebaseConfig);
-    db = getDatabase(app);
-    auth = getAuth(app);
-
-    els.authForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      els.authError.textContent = "";
-      try {
-        await signInWithEmailAndPassword(auth, els.authEmail.value.trim(), els.authPassword.value);
-      } catch (err) {
-        els.authError.textContent = formatAuthError(err);
-      }
-    });
-
-    els.btnRegister.addEventListener("click", async () => {
-      els.authError.textContent = "";
-      try {
-        await createUserWithEmailAndPassword(auth, els.authEmail.value.trim(), els.authPassword.value);
-      } catch (err) {
-        els.authError.textContent = formatAuthError(err);
-      }
-    });
-
-    els.btnLogout.addEventListener("click", async () => {
-      await haltAutoControlsOnExit(isCurrentUserAdmin);
+    const result = await signInWithEmailAndPassword(auth, els.authEmail.value.trim(), els.authPassword.value);
+    if (!isAdminEmail(result.user.email)) {
       await signOut(auth);
+      els.authError.textContent = "Tài khoản không có quyền quản trị.";
+    }
+  } catch (err) {
+    els.authError.textContent = formatAuthError(err);
+  } finally {
+    els.btnLogin.disabled = els.btnCloseAuth.disabled = false;
+  }
+});
+
+els.btnLogout.addEventListener("click", async () => {
+  if (!requireAdmin("logout")) return;
+  els.btnLogout.disabled = true;
+  try {
+    // Gửi lệnh dừng trước khi kết thúc phiên, tránh treo giao diện nếu mất mạng
+    const halt = haltAutoControlsOnExit(true);
+    applyRoleUI(null);
+    await Promise.race([halt, new Promise((resolve) => setTimeout(resolve, 1500))]);
+    await signOut(auth);
+  } catch (err) {
+    showPopup("Không thể kết thúc phiên. Vui lòng tải lại trang.");
+    console.error(err);
+  } finally {
+    els.btnLogout.disabled = false;
+  }
+});
+
+async function initFirebase() {
+  initMap();
+  if (!sensorChart) els.chartWait.textContent = "Không tải được biểu đồ. Hãy kiểm tra mạng.";
+  resetCardsToStandby("Đang chờ dữ liệu từ trạm");
+  try {
+    const base = "https://www.gstatic.com/firebasejs/10.12.2/";
+    const [{ initializeApp }, database, authentication] = await Promise.all([
+      import(base + "firebase-app.js"),
+      import(base + "firebase-database.js"),
+      import(base + "firebase-auth.js")
+    ]);
+    const app = initializeApp(firebaseConfig);
+    ({ ref, onValue, set, push, remove } = database);
+    db = database.getDatabase(app);
+    ({ signInWithEmailAndPassword, signOut } = authentication);
+
+    // Giữ phiên đăng nhập Admin ổn định qua F5 / chuyển tab (chỉ về Khách khi bấm Đăng xuất)
+    auth = authentication.initializeAuth(app, {
+      persistence: [
+        authentication.browserLocalPersistence,
+        authentication.browserSessionPersistence,
+        authentication.inMemoryPersistence
+      ]
     });
 
-    onAuthStateChanged(auth, (user) => {
-      currentUser = user;
-      applyRoleUI(user);
-      if (user) {
-        attachTelemetryListeners();
+    els.authError.textContent = "";
+    authentication.onAuthStateChanged(auth, applyRoleUI);
+    onValue(ref(db, ".info/connected"), (snap) => {
+      const wasOnline = firebaseOnline;
+      firebaseOnline = snap.val() === true;
+      updateConnection();
+      updateCtrlHardwareStatus();
+      if (wasOnline && !firebaseOnline) {
+        releaseAllDriveInputsAndStop("mất kết nối Firebase");
       }
     });
+    attachTelemetryListeners();
   } catch (err) {
-    console.error("Init Firebase failed:", err);
-    setConnectionBadge("demo", "Lỗi cấu hình — Dùng chế độ Mô phỏng");
-    els.authOverlay.classList.add("hidden");
+    console.error("Lỗi khởi tạo Firebase", err);
+    setConnectionBadge("offline", "Firebase · Mất kết nối");
+    els.authError.textContent = "Chưa kết nối Firebase. Hãy kiểm tra mạng và tải lại trang.";
+    setOverview("wait", "Chưa kết nối được với Firebase. Hãy kiểm tra mạng và tải lại trang.");
   }
+}
+
+function updateConnection() {
+  if (demoMode) return;
+  if (readDenied) setConnectionBadge("offline", "Firebase · Thiếu quyền đọc");
+  else if (firebaseOnline) setConnectionBadge("online", "Firebase · Đã kết nối");
+  else setConnectionBadge("offline", "Firebase · Mất kết nối");
 }
 
 function setConnectionBadge(type, text) {
@@ -1171,12 +1907,54 @@ function setConnectionBadge(type, text) {
   els.connBadge.textContent = text;
 }
 
-// ===================== 6. GỬI LỆNH ĐIỀU KHIỂN 2 CHIỀU + TỰ ĐỘNG (CHỈ ADMIN) =====================
+// ===================== 6. GỬI LỆNH ĐIỀU KHIỂN 2 CHIỀU + TỰ ĐỘNG + AN TOÀN (CHỈ ADMIN) =====================
 const ALLOWED_SCRIPT_CMDS = new Set(["F", "B", "L", "R", "S", "A", "M", "Z", "X", "T"]);
+const BUZZER_CMD_COOLDOWN_MS = 4000;
 let autoPatrolActive = false;
 let scriptRunning = false;
 let scriptRunToken = 0;
 let scriptStepTimer = null;
+let scriptStepResolve = null;
+
+let lastCmdSentTs = 0;
+let lastRobotDataRecvMs = 0;
+let lastCmdAckTimeStr = "";
+let lastBuzzerCmd = null;
+let lastBuzzerCmdMs = 0;
+let lastOfflineWarnMs = 0;
+
+const activeDrivePointers = new Map();
+const activeDriveKeys = new Set();
+let activeManualMoveCmd = null;
+
+function setCmdFeedback(text, tone = "") {
+  if (!els.cmdFeedbackStatus) return;
+  els.cmdFeedbackStatus.textContent = text;
+  els.cmdFeedbackStatus.className = tone ? `cmd-feedback ${tone}` : "cmd-feedback";
+}
+
+function updateCtrlModeBadge(modeLabel) {
+  if (els.ctrlModeBadge) {
+    els.ctrlModeBadge.textContent = modeLabel;
+  }
+}
+
+function updateCtrlHardwareStatus() {
+  if (!els.ctrlUartStatus) return;
+  if (demoMode) {
+    els.ctrlUartStatus.textContent = "⚡ Mô phỏng";
+  } else if (!espOnline) {
+    els.ctrlUartStatus.textContent = "🔴 Chờ kết nối ESP32";
+  } else if (lastUartOk === false) {
+    els.ctrlUartStatus.textContent = "🟠 Chờ UNO UART";
+  } else if (lastCmdSentTs > 0 && lastRobotDataRecvMs >= lastCmdSentTs) {
+    els.ctrlUartStatus.textContent = `🟢 Đã nhận lệnh (${lastCmdAckTimeStr})`;
+  } else if (lastUartOk === true || hasFreshTelemetry) {
+    els.ctrlUartStatus.textContent = "🟢 UART sẵn sàng";
+  } else {
+    els.ctrlUartStatus.textContent = "🟡 Đang kiểm tra UNO...";
+  }
+}
 
 function updateAutoPatrolUI() {
   if (els.btnAutoPatrol) {
@@ -1186,7 +1964,7 @@ function updateAutoPatrolUI() {
   if (els.autoPatrolStatus) {
     els.autoPatrolStatus.textContent = autoPatrolActive
       ? "🚁 Đang ở chế độ AUTO — Tự động tuần tra né vật cản"
-      : "Chế độ điều khiển: MANUAL / DỪNG";
+      : (activeManualMoveCmd ? "🕹️ Đang ở chế độ MANUAL — Đang chạy" : "Chế độ điều khiển: MANUAL / DỪNG");
     els.autoPatrolStatus.classList.toggle("is-auto", autoPatrolActive);
   }
   if (els.btnModeAuto && els.btnModeManual) {
@@ -1201,6 +1979,11 @@ function stopAutoScript(statusMsg) {
     clearTimeout(scriptStepTimer);
     scriptStepTimer = null;
   }
+  if (scriptStepResolve) {
+    const res = scriptStepResolve;
+    scriptStepResolve = null;
+    res(false);
+  }
   scriptRunning = false;
   if (els.btnScriptStart) els.btnScriptStart.disabled = false;
   if (els.btnScriptStop) els.btnScriptStop.disabled = true;
@@ -1210,22 +1993,47 @@ function stopAutoScript(statusMsg) {
 }
 
 async function haltAutoControlsOnExit(wasAdmin) {
+  const wasMoving = activeDrivePointers.size > 0 || activeDriveKeys.size > 0 || Boolean(activeManualMoveCmd);
   const hadAuto = scriptRunning || autoPatrolActive;
+  activeDrivePointers.clear();
+  activeDriveKeys.clear();
+  activeManualMoveCmd = null;
+  document.querySelectorAll(".dpad button").forEach((b) => b.classList.remove("active-cmd"));
+
   stopAutoScript("Sẵn sàng — nhập chuỗi lệnh rồi bấm ▶ Bắt đầu");
   autoPatrolActive = false;
   updateAutoPatrolUI();
+  updateCtrlModeBadge("DỪNG");
   if (els.lastCmd) els.lastCmd.textContent = "S";
-  if (els.valMode) els.valMode.textContent = "MANUAL";
+  if (els.valMode) els.valMode.textContent = "Thủ công";
   if (els.valMoving) els.valMoving.textContent = "Đang dừng";
 
-  if (hadAuto && wasAdmin && db && !demoMode) {
+  if ((hadAuto || wasMoving) && wasAdmin && db && !demoMode && firebaseOnline) {
     cmdSeq++;
+    const sentTs = Date.now();
     try {
-      await set(ref(db, "robot_control"), { cmd: "S", seq: cmdSeq, ts: Date.now() });
+      await set(ref(db, "robot_control"), { cmd: "S", seq: cmdSeq, ts: sentTs });
+      lastCmdSentTs = sentTs;
+      if (els.lastCmdSeq) els.lastCmdSeq.textContent = `#${cmdSeq}`;
+      if (els.lastCmdTime) els.lastCmdTime.textContent = new Date(sentTs).toLocaleTimeString("vi-VN");
     } catch (e) {
       console.error("Gửi lệnh S khi thoát lỗi:", e);
     }
   }
+}
+
+function interruptAutoOnManualInput(sourceLabel) {
+  if (!scriptRunning && !autoPatrolActive) return false;
+  if (scriptRunning) {
+    stopAutoScript(`🛑 Đã dừng kịch bản do ${sourceLabel} — đã gửi lệnh S.`);
+  }
+  if (autoPatrolActive) {
+    autoPatrolActive = false;
+    updateAutoPatrolUI();
+  }
+  updateCtrlModeBadge("DỪNG");
+  sendCommand("S");
+  return true;
 }
 
 function parseAutoScript(rawText) {
@@ -1260,8 +2068,10 @@ function parseAutoScript(rawText) {
 
 function waitScriptDelay(ms, token) {
   return new Promise((resolve) => {
+    scriptStepResolve = resolve;
     scriptStepTimer = setTimeout(() => {
       scriptStepTimer = null;
+      if (scriptStepResolve === resolve) scriptStepResolve = null;
       resolve(token === scriptRunToken && isCurrentUserAdmin);
     }, ms);
   });
@@ -1295,7 +2105,12 @@ async function runAutoScript() {
     if (els.autoScriptStatus) {
       els.autoScriptStatus.textContent = `▶️ Đang chạy bước ${idx + 1}/${total} (${step.cmd} — ${step.sec} giây)...`;
     }
-    await sendCommand(step.cmd);
+    const okSend = await sendCommand(step.cmd, { force: step.cmd === "Z" || step.cmd === "X" });
+    if (myToken !== scriptRunToken || !isCurrentUserAdmin) return;
+    if (!okSend && !demoMode) {
+      stopAutoScript(`❌ Dừng kịch bản ở bước ${idx + 1}/${total} vì mất kết nối Firebase.`);
+      return;
+    }
     if (step.cmd === "A") {
       autoPatrolActive = true;
       updateAutoPatrolUI();
@@ -1314,71 +2129,174 @@ async function runAutoScript() {
   if (els.btnScriptStart) els.btnScriptStart.disabled = false;
   if (els.btnScriptStop) els.btnScriptStop.disabled = true;
   await sendCommand("S");
-  if (els.valMode) els.valMode.textContent = "MANUAL";
+  if (els.valMode) els.valMode.textContent = "Thủ công";
   if (els.valMoving) els.valMoving.textContent = "Đang dừng";
   if (els.autoScriptStatus) {
     els.autoScriptStatus.textContent = `✅ Hoàn tất kịch bản (${total}/${total} bước) — đã tự gửi lệnh S (Dừng).`;
   }
 }
 
-async function sendCommand(cmd) {
-  if (!requireAdmin("sendCommand")) return;
-  els.lastCmd.textContent = cmd;
-  cmdSeq++;
+async function sendCommand(cmd, opts = {}) {
+  if (!requireAdmin("sendCommand")) return false;
 
-  document.querySelectorAll(".dpad button").forEach((b) => {
-    b.classList.toggle("active-cmd", b.dataset.cmd === cmd);
-  });
-
-  if (cmd === "A") {
-    if (els.valMode) els.valMode.textContent = "AUTO";
-    if (els.valMoving) els.valMoving.textContent = "Đang tuần tra";
-  } else if (cmd === "M" || cmd === "S") {
-    if (els.valMode) els.valMode.textContent = "MANUAL";
-    if (els.valMoving) els.valMoving.textContent = "Đang dừng";
-  } else if (cmd === "F" || cmd === "B" || cmd === "L" || cmd === "R") {
-    if (els.valMoving) els.valMoving.textContent = "Đang chạy";
+  // Chống gửi lặp liên tục lệnh còi Z / X (cho phép chuyển trạng thái Z <-> X ngay, chỉ chặn gửi trùng lặp)
+  if ((cmd === "Z" || cmd === "X") && !opts.force) {
+    if (lastBuzzerCmd === cmd) {
+      return false;
+    }
   }
 
-  if (db && !demoMode) {
-    try {
-      await set(ref(db, "robot_control"), { cmd, seq: cmdSeq, ts: Date.now() });
-    } catch (e) {
-      console.error("Gửi lệnh thất bại:", e);
+  // Không giả vờ thành công khi Firebase offline hoặc chưa khởi tạo
+  if (!demoMode && (!db || !firebaseOnline)) {
+    document.querySelectorAll(".dpad button").forEach((b) => b.classList.remove("active-cmd"));
+    setCmdFeedback(`❌ Chưa gửi được lệnh ${cmd} — Firebase đang mất kết nối!`, "cmd-err");
+    updateCtrlHardwareStatus();
+    if (Date.now() - lastOfflineWarnMs > 3000) {
+      lastOfflineWarnMs = Date.now();
+      showPopup(`❌ Firebase đang mất kết nối — không thể gửi lệnh ${cmd} xuống robot!`);
+    }
+    return false;
+  }
+
+  cmdSeq++;
+  const sentTs = Date.now();
+  const sentTimeStr = new Date(sentTs).toLocaleTimeString("vi-VN");
+
+  const applySuccessUi = () => {
+    els.lastCmd.textContent = cmd;
+    if (els.lastCmdSeq) els.lastCmdSeq.textContent = `#${cmdSeq}`;
+    if (els.lastCmdTime) els.lastCmdTime.textContent = sentTimeStr;
+    lastCmdSentTs = sentTs;
+    if (cmd === "Z" || cmd === "X") {
+      lastBuzzerCmd = cmd;
+      lastBuzzerCmdMs = sentTs;
+    }
+
+    document.querySelectorAll(".dpad button").forEach((b) => {
+      b.classList.toggle("active-cmd", b.dataset.cmd === cmd);
+    });
+
+    if (cmd === "A") {
+      if (els.valMode) els.valMode.textContent = "Tự hành";
+      if (els.valMoving) els.valMoving.textContent = "Đang tuần tra";
+      updateCtrlModeBadge("AUTO");
+    } else if (cmd === "S") {
+      if (els.valMode) els.valMode.textContent = "Thủ công";
+      if (els.valMoving) els.valMoving.textContent = "Đang dừng";
+      updateCtrlModeBadge("DỪNG");
+    } else if (cmd === "M") {
+      if (els.valMode) els.valMode.textContent = "Thủ công";
+      if (els.valMoving) els.valMoving.textContent = "Đang dừng";
+      updateCtrlModeBadge("MANUAL");
+    } else if (cmd === "F" || cmd === "B" || cmd === "L" || cmd === "R") {
+      if (els.valMode) els.valMode.textContent = "Thủ công";
+      if (els.valMoving) els.valMoving.textContent = "Đang chạy";
+      updateCtrlModeBadge("MANUAL");
+    }
+  };
+
+  if (demoMode) {
+    applySuccessUi();
+    setCmdFeedback(`⚡ Mô phỏng lệnh ${cmd} (#${cmdSeq} • ${sentTimeStr})`, "cmd-ok");
+    updateCtrlHardwareStatus();
+    return true;
+  }
+
+  setCmdFeedback(`⏳ Đang gửi lệnh ${cmd} (#${cmdSeq})...`, "");
+  try {
+    await set(ref(db, "robot_control"), { cmd, seq: cmdSeq, ts: sentTs });
+    applySuccessUi();
+    setCmdFeedback(`✅ Đã gửi ${cmd} (#${cmdSeq} • ${sentTimeStr})`, "cmd-ok");
+    updateCtrlHardwareStatus();
+    return true;
+  } catch (e) {
+    console.error("Gửi lệnh thất bại:", e);
+    document.querySelectorAll(".dpad button").forEach((b) => b.classList.remove("active-cmd"));
+    setCmdFeedback(`❌ Gửi lệnh ${cmd} thất bại (${e?.code || "lỗi mạng / Rules"})!`, "cmd-err");
+    showPopup(`❌ Gửi lệnh ${cmd} thất bại! Kiểm tra mạng hoặc Firebase Rules.`);
+    return false;
+  }
+}
+
+function getNextHeldDriveCmd() {
+  if (activeDrivePointers.size > 0) return Array.from(activeDrivePointers.values()).at(-1);
+  if (activeDriveKeys.size > 0) return Array.from(activeDriveKeys).at(-1);
+  return null;
+}
+
+function releaseAllDriveInputsAndStop(reason, forceSendStop = false) {
+  const wasMoving = activeDrivePointers.size > 0 || activeDriveKeys.size > 0 || Boolean(activeManualMoveCmd);
+  activeDrivePointers.clear();
+  activeDriveKeys.clear();
+  activeManualMoveCmd = null;
+  document.querySelectorAll(".dpad button").forEach((b) => b.classList.remove("active-cmd"));
+  if (!isCurrentUserAdmin) return;
+  if (wasMoving || forceSendStop) {
+    updateCtrlModeBadge("DỪNG");
+    updateAutoPatrolUI();
+    sendCommand("S");
+    if (reason && (demoMode || (db && firebaseOnline))) {
+      setCmdFeedback(`🛑 An toàn (${reason}) — đã gửi lệnh DỪNG (S).`, "cmd-ok");
     }
   }
 }
 
-// Gắn sự kiện nút D-Pad (nhấn giữ để chạy, thả ra tự STOP cho an toàn)
+// Gắn sự kiện nút D-Pad đa điểm (nhấn giữ chạy, nhả ra chuyển hướng còn giữ hoặc tự STOP; tự ngắt AUTO/Kịch bản)
 document.querySelectorAll(".dpad button[data-cmd]").forEach((btn) => {
   const cmd = btn.dataset.cmd;
+  btn.addEventListener("contextmenu", (e) => e.preventDefault());
+
   if (cmd === "S") {
     btn.addEventListener("click", () => {
       if (!requireAdmin("stopButton")) return;
+      activeDrivePointers.clear();
+      activeDriveKeys.clear();
+      activeManualMoveCmd = null;
       stopAutoScript("🛑 Đã dừng khẩn cấp — đã gửi lệnh S.");
       autoPatrolActive = false;
       updateAutoPatrolUI();
       sendCommand("S");
     });
-  } else {
-    btn.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      if (!requireAdmin("dpadMove")) return;
-      if (scriptRunning) stopAutoScript("⏹ Đã ngắt kịch bản để lái thủ công.");
-      if (autoPatrolActive) {
-        autoPatrolActive = false;
-        updateAutoPatrolUI();
-      }
-      sendCommand(cmd);
-    });
-    btn.addEventListener("pointerup", () => sendCommand("S"));
-    btn.addEventListener("pointerleave", () => { if (els.lastCmd.textContent === cmd) sendCommand("S"); });
+    return;
   }
+
+  btn.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    if (!requireAdmin("dpadMove")) return;
+    try { btn.setPointerCapture?.(e.pointerId); } catch (_) {}
+    if (interruptAutoOnManualInput("nhấn nút điều hướng tay")) return;
+
+    activeDrivePointers.set(e.pointerId, cmd);
+    activeManualMoveCmd = cmd;
+    updateAutoPatrolUI();
+    sendCommand(cmd);
+  });
+
+  const handlePointerRelease = (e) => {
+    if (!activeDrivePointers.has(e.pointerId)) return;
+    activeDrivePointers.delete(e.pointerId);
+    const nextCmd = getNextHeldDriveCmd();
+    if (nextCmd) {
+      activeManualMoveCmd = nextCmd;
+      sendCommand(nextCmd);
+    } else if (activeManualMoveCmd !== null) {
+      activeManualMoveCmd = null;
+      updateAutoPatrolUI();
+      sendCommand("S");
+    }
+  };
+
+  btn.addEventListener("pointerup", handlePointerRelease);
+  btn.addEventListener("pointercancel", handlePointerRelease);
+  btn.addEventListener("lostpointercapture", handlePointerRelease);
 });
 
 if (els.btnModeManual) {
   els.btnModeManual.addEventListener("click", () => {
     if (!requireAdmin("modeManual")) return;
+    activeDrivePointers.clear();
+    activeDriveKeys.clear();
+    activeManualMoveCmd = null;
     if (scriptRunning) stopAutoScript("⏹ Đã dừng kịch bản — chuyển sang MANUAL.");
     autoPatrolActive = false;
     updateAutoPatrolUI();
@@ -1388,6 +2306,9 @@ if (els.btnModeManual) {
 if (els.btnModeAuto) {
   els.btnModeAuto.addEventListener("click", () => {
     if (!requireAdmin("modeAuto")) return;
+    activeDrivePointers.clear();
+    activeDriveKeys.clear();
+    activeManualMoveCmd = null;
     if (scriptRunning) stopAutoScript("⏹ Đã dừng kịch bản — bật chế độ AUTO.");
     autoPatrolActive = true;
     updateAutoPatrolUI();
@@ -1397,6 +2318,9 @@ if (els.btnModeAuto) {
 if (els.btnAutoPatrol) {
   els.btnAutoPatrol.addEventListener("click", () => {
     if (!requireAdmin("autoPatrol")) return;
+    activeDrivePointers.clear();
+    activeDriveKeys.clear();
+    activeManualMoveCmd = null;
     if (scriptRunning) stopAutoScript("⏹ Đã dừng kịch bản để chuyển trạng thái tuần tra.");
     autoPatrolActive = !autoPatrolActive;
     updateAutoPatrolUI();
@@ -1406,9 +2330,13 @@ if (els.btnAutoPatrol) {
 if (els.btnEmergencyStop) {
   els.btnEmergencyStop.addEventListener("click", () => {
     if (!requireAdmin("emergencyStop")) return;
+    activeDrivePointers.clear();
+    activeDriveKeys.clear();
+    activeManualMoveCmd = null;
     stopAutoScript("🛑 Dừng khẩn cấp — đã gửi ngay lệnh S.");
     autoPatrolActive = false;
     updateAutoPatrolUI();
+    updateCtrlModeBadge("DỪNG");
     sendCommand("S");
   });
 }
@@ -1421,37 +2349,77 @@ if (els.btnScriptStop) {
     stopAutoScript("⏹ Đã dừng kịch bản — đã gửi lệnh S.");
     autoPatrolActive = false;
     updateAutoPatrolUI();
+    updateCtrlModeBadge("DỪNG");
     sendCommand("S");
   });
 }
 document.getElementById("btn-mute-buzzer").addEventListener("click", () => sendCommand("T"));
 
-// Điều khiển bằng bàn phím W/A/S/D hoặc mũi tên (chặn khi User thường)
+// Điều khiển bằng bàn phím W/A/S/D hoặc mũi tên, Space để dừng (chặn khi User thường)
 const keyMap = { w: "F", ArrowUp: "F", s: "B", ArrowDown: "B", a: "L", ArrowLeft: "L", d: "R", ArrowRight: "R", " ": "S" };
 window.addEventListener("keydown", (e) => {
   if (!isCurrentUserAdmin) return;
-  if (document.activeElement.tagName === "INPUT") return;
+  if (document.activeElement?.matches("input, textarea, select, [contenteditable=true]")) return;
   const cmd = keyMap[e.key] || keyMap[e.key.toLowerCase()];
-  if (cmd && !e.repeat) {
-    e.preventDefault();
-    sendCommand(cmd);
+  if (!cmd || e.repeat) return;
+  e.preventDefault();
+  if (cmd === "S") {
+    activeDrivePointers.clear();
+    activeDriveKeys.clear();
+    activeManualMoveCmd = null;
+    stopAutoScript("🛑 Đã dừng khẩn cấp — đã gửi lệnh S.");
+    autoPatrolActive = false;
+    updateAutoPatrolUI();
+    updateCtrlModeBadge("DỪNG");
+    sendCommand("S");
+    return;
   }
+  if (interruptAutoOnManualInput("nhấn phím điều hướng")) return;
+  activeDriveKeys.add(cmd);
+  activeManualMoveCmd = cmd;
+  updateAutoPatrolUI();
+  sendCommand(cmd);
 });
 window.addEventListener("keyup", (e) => {
   if (!isCurrentUserAdmin) return;
-  if (document.activeElement.tagName === "INPUT") return;
+  if (document.activeElement?.matches("input, textarea, select, [contenteditable=true]")) return;
   const cmd = keyMap[e.key] || keyMap[e.key.toLowerCase()];
-  if (cmd && cmd !== "S") sendCommand("S");
+  if (!cmd || cmd === "S") return;
+  activeDriveKeys.delete(cmd);
+  const nextCmd = getNextHeldDriveCmd();
+  if (nextCmd) {
+    activeManualMoveCmd = nextCmd;
+    sendCommand(nextCmd);
+  } else if (activeManualMoveCmd !== null) {
+    activeManualMoveCmd = null;
+    updateAutoPatrolUI();
+    sendCommand("S");
+  }
+});
+
+// Chống kẹt nút: mất tiêu điểm, ẩn tab, rời trang hoặc rớt mạng đều dừng giữ nút và gửi S
+window.addEventListener("blur", () => releaseAllDriveInputsAndStop("mất tiêu điểm"));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) releaseAllDriveInputsAndStop("ẩn tab");
+});
+window.addEventListener("pagehide", () => releaseAllDriveInputsAndStop("rời trang"));
+window.addEventListener("offline", () => {
+  releaseAllDriveInputsAndStop("mất mạng");
+  if (isCurrentUserAdmin) {
+    setCmdFeedback("❌ Mất kết nối mạng — đã hủy giữ nút điều khiển!", "cmd-err");
+  }
 });
 
 // ===================== 7. CHẾ ĐỘ MÔ PHỎNG DEMO & XUẤT CSV (CHỈ ADMIN) =====================
 function startDemoMode() {
   if (!requireAdmin("startDemoMode")) return;
+  resetAlertSpamState();
   demoMode = true;
   els.btnToggleDemo.textContent = "⏹️ Tắt Mô phỏng";
-  setConnectionBadge("demo", "Chế độ: Mô phỏng Demo");
+  setConnectionBadge("demo", "Dữ liệu mô phỏng");
   els.espStatusBadge.className = "pill pill-demo";
-  els.espStatusBadge.textContent = "⚡ Robot/ESP32: MÔ PHỎNG";
+  els.espStatusBadge.textContent = "ESP32 · Mô phỏng";
+  updateCtrlHardwareStatus();
   clearInterval(demoTimer);
   demoTimer = setInterval(() => {
     const spike = Math.random() < 0.2;
@@ -1477,12 +2445,13 @@ function startDemoMode() {
 
 function stopDemoMode() {
   demoMode = false;
+  resetAlertSpamState();
   clearInterval(demoTimer);
   els.btnToggleDemo.textContent = "⚡ Bật Mô phỏng";
-  setConnectionBadge(db ? "online" : "offline", db ? "Trực tuyến: Firebase RTDB" : "Chưa kết nối Firebase");
+  updateConnection();
   setEspStatus(espOnline);
   if (espOnline && !hasFreshTelemetry) {
-    resetCardsToStandby("ESP32 đã online — Đang chờ dữ liệu UART từ Arduino UNO...");
+    resetCardsToStandby("Đang chờ dữ liệu từ Arduino UNO");
   } else if (espOnline && hasFreshTelemetry) {
     scheduleTelemetryRender();
   }
@@ -1497,6 +2466,8 @@ els.btnClearLog.addEventListener("click", () => {
   if (!requireAdmin("clearLog")) return;
   experimentLogs.length = 0;
   els.logTbody.innerHTML = "";
+  alertSpamState.lastLogMs = 0;
+  alertSpamState.lastLogSignature = "";
 });
 
 // Xuất CSV số liệu thực nghiệm (rất hữu ích khi viết báo cáo KHKT!)
@@ -1545,9 +2516,9 @@ function updateAiModeStatusLabel() {
   } else if (cocoRunning) {
     els.aiModelStatus.textContent = "Chế độ 1: COCO-SSD nhận diện người (Tiếng Việt)";
   } else if (tmRunning) {
-    els.aiModelStatus.textContent = "Chế độ 2: Teachable Machine (an_toan / sat_lo / ngap_nuoc)";
+    els.aiModelStatus.textContent = "Chế độ 2: Teachable Machine (an toàn, sạt lở, ngập nước)";
   } else {
-    els.aiModelStatus.textContent = "Chế độ kép: COCO-SSD (Người) & Teachable Machine (an_toan / sat_lo / ngap_nuoc)";
+    els.aiModelStatus.textContent = "Chế độ kép: COCO-SSD (Người) & Teachable Machine (an toàn, sạt lở, ngập nước)";
   }
 }
 
@@ -1644,7 +2615,7 @@ function classifyTmLabel(className) {
 }
 
 function pushFirebaseAiAlert(aiState, note, source) {
-  if (!db || demoMode || manualLandslideAlert) return;
+  if (!requireAdmin("pushAiAlert") || !db || demoMode || manualLandslideAlert) return;
   set(ref(db, "alert"), {
     ai: aiState,
     note,
@@ -1671,7 +2642,7 @@ function stopCocoAi(updateStatus = true) {
     if (!tmHazardDetected && els.personAlertBadge) els.personAlertBadge.style.display = "none";
     updateAiModeStatusLabel();
     if (!isAnyAiRunning() && els.aiOverlay) {
-      els.aiOverlay.textContent = "AI: Đã tắt (Không có người)";
+      els.aiOverlay.textContent = "AI đang tắt";
       els.aiOverlay.style.borderColor = "#38bdf8";
     }
   }
@@ -1702,55 +2673,215 @@ function stopTmAi(updateStatus = true) {
   }
 }
 
-// Khởi tạo nhắc nhở Mixed Content khi chạy HTTPS/APK và khôi phục link Teachable Machine đã lưu
-if (els.camMixedNote && window.location.protocol === "https:") {
-  els.camMixedNote.classList.add("https-warn");
-}
-try {
-  const savedTmUrl = localStorage.getItem("pwa_link_tm_url");
-  if (savedTmUrl && els.tmUrl && !els.tmUrl.value) {
-    els.tmUrl.value = savedTmUrl;
-  }
-} catch (_) {}
+// Đọc địa chỉ không khởi động luồng. Chỉ mở khi người xem bấm nút; Khách KHÔNG bao giờ tự mở webcam selfie.
+let stationStream = "";
+let cameraVersion = 0;
+let cameraTimer = null;
+let firstFramePoll = null;
+let aiVersion = 0;
+const isHttps = location.protocol === "https:";
+const defaultPlaceholder = els.camPlaceholder.innerHTML;
 
-document.getElementById("btn-connect-cam").addEventListener("click", () => {
-  if (!requireAdmin("connectCam")) return;
-  const url = els.camUrl.value.trim();
-  if (!url) return alert("Vui lòng nhập URL stream của ESP32-CAM!");
-  if (window.location.protocol === "https:" && url.toLowerCase().startsWith("http://")) {
-    showPopup("⚠️ Trình duyệt HTTPS chặn luồng camera HTTP LAN — hãy dùng Webcam hoặc mở bản http://127.0.0.1:5500!");
-  }
-  stopWebcam();
-  clearAiOverlayCanvas();
-  els.camImg.crossOrigin = "anonymous";
-  els.camImg.src = url;
-  els.camImg.style.display = "block";
-  els.camPlaceholder.style.display = "none";
-  activeMediaSource = els.camImg;
-});
-
-function stopWebcam() {
-  if (els.webcamVideo.srcObject) {
-    els.webcamVideo.srcObject.getTracks().forEach((t) => t.stop());
-    els.webcamVideo.srcObject = null;
-  }
-  els.webcamVideo.style.display = "none";
+function cameraAddress() {
+  return (isCurrentUserAdmin && els.camUrl.value.trim()) || stationStream;
 }
 
-document.getElementById("btn-use-webcam").addEventListener("click", async () => {
-  if (!requireAdmin("useWebcam")) return;
+function usableAddress(value) {
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-    clearAiOverlayCanvas();
-    els.camImg.style.display = "none";
-    els.webcamVideo.srcObject = stream;
-    els.webcamVideo.style.display = "block";
-    els.camPlaceholder.style.display = "none";
-    activeMediaSource = els.webcamVideo;
-  } catch (err) {
-    alert("Không mở được Webcam: " + err.message);
+    const url = new URL(value);
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return null;
+    if (isHttps && url.protocol === "http:") return null;
+    return url.href;
+  } catch {
+    return null;
   }
-});
+}
+
+function describeCamera() {
+  const value = cameraAddress();
+  els.camMixedNote.classList.toggle("https-warn", isHttps && /^http:/i.test(value));
+  if (!els.camOn.disabled) {
+    if (usableAddress(value)) {
+      els.cameraStatus.textContent = "Đã tắt · Camera tại trạm";
+    } else if (isCurrentUserAdmin) {
+      els.cameraStatus.textContent = "Đã tắt · Dùng webcam (Quản trị)";
+    } else {
+      els.cameraStatus.textContent = "Đã tắt · Chưa có luồng HTTPS từ trạm";
+    }
+  }
+}
+
+function clearCameraTimers() {
+  clearTimeout(cameraTimer);
+  clearInterval(firstFramePoll);
+}
+
+function stopCamera(message = "") {
+  cameraVersion++;
+  aiVersion++;
+  aiLoopActive = false;
+  clearCameraTimers();
+  if (!isCurrentUserAdmin) cocoAlertWasPushed = tmHazardAlertPushed = false;
+  stopCocoAi(false);
+  stopTmAi(false);
+  clearAiOverlayCanvas();
+  updateAiModeStatusLabel();
+  els.aiOverlay.textContent = "AI đang tắt";
+  els.personAlertBadge.style.display = "none";
+  activeMediaSource = null;
+  const video = els.webcamVideo;
+  video.onplaying = video.onerror = null;
+  video.pause();
+  video.srcObject?.getTracks().forEach((track) => track.stop());
+  video.srcObject = null;
+  video.removeAttribute("src");
+  video.load();
+  video.style.display = "none";
+  els.camImg.onload = els.camImg.onerror = null;
+  els.camImg.removeAttribute("src");
+  els.camImg.style.display = "none";
+  els.camPlaceholder.innerHTML = defaultPlaceholder;
+  els.camPlaceholder.style.display = "";
+  els.camOn.disabled = false;
+  els.camOff.disabled = true;
+  delete els.cameraStatus.dataset.live;
+  describeCamera();
+  if (message) {
+    els.camPlaceholder.textContent = message;
+    els.cameraStatus.textContent = "Đã tắt";
+  }
+}
+
+async function startCamera(mode = "auto") {
+  if (mode !== "auto" && !requireAdmin("configureCamera")) return;
+  const url = mode === "webcam" ? null : usableAddress(cameraAddress());
+  if (!url && mode === "station") {
+    showPopup("Kiểm tra địa chỉ camera. Trên HTTPS, hãy dùng luồng HTTPS hoặc webcam (chỉ Quản trị).");
+    return;
+  }
+
+  // CHẶN KHÁCH TỰ MỞ WEBCAM SELFIE: Khi ở chế độ Khách và không có luồng trạm hợp lệ -> giữ Camera TẮT + hiện thông báo
+  if (!url && !isCurrentUserAdmin) {
+    if (els.camOn.disabled) stopCamera();
+    els.camOn.disabled = false;
+    els.camOff.disabled = true;
+    activeMediaSource = null;
+    delete els.cameraStatus.dataset.live;
+    els.camPlaceholder.textContent = GUEST_NO_CAM_MSG;
+    els.camPlaceholder.style.display = "";
+    els.cameraStatus.textContent = "Đã tắt · Chưa có luồng HTTPS từ trạm";
+    showPopup(GUEST_NO_CAM_MSG);
+    return;
+  }
+
+  if (els.camOn.disabled) stopCamera();
+  const ticket = ++cameraVersion;
+  els.camOn.disabled = true;
+  els.camOff.disabled = false;
+  const label = url ? "Camera tại trạm" : "Webcam (Quản trị)";
+  els.cameraStatus.textContent = "Đang kết nối · " + label;
+  els.camPlaceholder.textContent = url
+    ? "Đang chờ hình ảnh từ trạm…"
+    : "Cho phép sử dụng webcam trên thiết bị này để test AI (Quản trị).";
+
+  const fail = (message) => {
+    if (ticket === cameraVersion) stopCamera(message);
+  };
+  const ready = (source) => {
+    if (ticket !== cameraVersion || activeMediaSource) return;
+    clearCameraTimers();
+    activeMediaSource = source;
+    source.style.display = "block";
+    els.camPlaceholder.style.display = "none";
+    els.cameraStatus.dataset.live = "true";
+    els.cameraStatus.textContent = "Đang xem trực tiếp · " + label;
+  };
+
+  if (url) {
+    const img = els.camImg;
+    const checkImage = () => {
+      if (img.naturalWidth && img.naturalHeight) ready(img);
+    };
+    if (isCurrentUserAdmin) img.crossOrigin = "anonymous";
+    else img.removeAttribute("crossorigin");
+    img.onload = checkImage;
+    img.onerror = () => fail("Không đọc được hình ảnh. Kiểm tra đường dẫn, kết nối và cấu hình CORS của trạm.");
+    firstFramePoll = setInterval(checkImage, 250);
+    cameraTimer = setTimeout(() => fail("Trạm chưa trả hình ảnh. Hãy thử bật lại camera."), 15000);
+    img.src = url;
+    return;
+  }
+
+  if (!requireAdmin("openWebcam")) {
+    stopCamera(GUEST_NO_CAM_MSG);
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    fail("Thiết bị không hỗ trợ webcam ở địa chỉ này. Hãy mở trang bằng HTTPS hoặc localhost.");
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    if (ticket !== cameraVersion || !isCurrentUserAdmin) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    const video = els.webcamVideo;
+    stream.getVideoTracks().forEach((track) => track.addEventListener("ended", () => fail("Webcam đã ngắt kết nối.")));
+    video.onerror = () => fail("Webcam không trả hình ảnh.");
+    video.onplaying = () => ready(video);
+    video.srcObject = stream;
+    cameraTimer = setTimeout(() => fail("Không nhận được hình ảnh từ webcam."), 15000);
+    await video.play();
+  } catch (err) {
+    fail(
+      err.name === "NotAllowedError"
+        ? "Chưa được cấp quyền webcam. Hãy kiểm tra quyền camera của trình duyệt."
+        : "Không mở được webcam. Hãy kiểm tra thiết bị và thử lại."
+    );
+  }
+}
+
+els.camOn.addEventListener("click", () => startCamera());
+els.camOff.addEventListener("click", () => stopCamera());
+els.camUrl.addEventListener("input", describeCamera);
+document.getElementById("btn-connect-cam").addEventListener("click", () => startCamera("station"));
+document.getElementById("btn-use-webcam").addEventListener("click", () => startCamera("webcam"));
+window.addEventListener("pagehide", () => stopCamera());
+describeCamera();
+try { els.tmUrl.value = localStorage.getItem("pwa_link_tm_url") || ""; } catch {}
+
+// Khách chỉ xem hình ảnh, không tải các thư viện AI
+const libraries = new Map();
+function loadLibrary(path) {
+  if (!libraries.has(path)) {
+    libraries.set(path, new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://cdn.jsdelivr.net/npm/" + path;
+      script.onload = resolve;
+      script.onerror = () => {
+        libraries.delete(path);
+        script.remove();
+        reject(new Error("Không tải được thư viện AI"));
+      };
+      document.head.append(script);
+    }));
+  }
+  return libraries.get(path);
+}
+async function loadAiLibrary(kind) {
+  if (!requireAdmin("aiLibrary")) return false;
+  try {
+    if (!window.tf) await loadLibrary("@tensorflow/tfjs@4.17.0/dist/tf.min.js");
+    if (!isCurrentUserAdmin) return false;
+    if (kind === "coco" && !window.cocoSsd) await loadLibrary("@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js");
+    if (kind === "tm" && !window.tmImage) await loadLibrary("@teachablemachine/image@0.8.5/dist/teachablemachine-image.min.js");
+    return isCurrentUserAdmin;
+  } catch {
+    els.aiModelStatus.textContent = "Không tải được thư viện AI. Kiểm tra kết nối mạng rồi thử lại.";
+    return false;
+  }
+}
 
 if (els.btnTriggerLandslide) {
   els.btnTriggerLandslide.addEventListener("click", async () => {
@@ -1809,6 +2940,8 @@ if (els.btnLoadAi) {
       return;
     }
 
+    const ticket = cameraVersion;
+    if (!await loadAiLibrary("coco") || ticket !== cameraVersion || cocoLoading || cocoRunning) return;
     if (!window.cocoSsd) {
       els.aiOverlay.textContent = "AI: Lỗi chưa tải được thư viện COCO-SSD (kiểm tra mạng)";
       return;
@@ -1834,6 +2967,7 @@ if (els.btnLoadAi) {
       els.btnLoadAi.disabled = false;
     }
 
+    if (ticket !== cameraVersion || !isCurrentUserAdmin) return;
     // Nếu không bật chạy song song thì tự tắt AI Sạt lở để máy mượt hơn
     if (tmRunning && !(els.chkAiParallel && els.chkAiParallel.checked)) {
       stopTmAi(false);
@@ -1845,7 +2979,7 @@ if (els.btnLoadAi) {
     updateAiModeStatusLabel();
     els.aiOverlay.textContent = activeMediaSource
       ? "AI Người: Đang quét khung hình..."
-      : 'AI Người: Đã bật — Hãy bấm "Kết nối CAM" hoặc "Webcam"';
+      : 'AI Người: Đã bật — Hãy bấm "Bật Camera"';
 
     if (!aiLoopActive) {
       aiLoopActive = true;
@@ -1865,9 +2999,11 @@ if (els.btnLoadTmAi) {
 
     let baseUrl = els.tmUrl ? els.tmUrl.value.trim() : "";
     if (!baseUrl) {
-      return alert("Vui lòng dán link mô hình từ Google Teachable Machine (https://teachablemachine.withgoogle.com/models/.../)!");
+      return alert("Vui lòng dán đường dẫn mô hình từ Google Teachable Machine (https://teachablemachine.withgoogle.com/models/.../)!");
     }
     if (!baseUrl.endsWith("/")) baseUrl += "/";
+    const ticket = cameraVersion;
+    if (!await loadAiLibrary("tm") || ticket !== cameraVersion || tmLoading || tmRunning) return;
     if (!window.tmImage) {
       els.aiOverlay.textContent = "AI Sạt lở: Chưa tải được thư viện Teachable Machine";
       return;
@@ -1884,8 +3020,8 @@ if (els.btnLoadTmAi) {
       try { localStorage.setItem("pwa_link_tm_url", baseUrl); } catch (_) {}
     } catch (err) {
       console.error("Lỗi tải Teachable Machine:", err);
-      els.aiOverlay.textContent = "AI Sạt lở: Lỗi tải mô hình (kiểm tra link Teachable Machine)";
-      if (els.aiModelStatus) els.aiModelStatus.textContent = "Lỗi tải link Teachable Machine — kiểm tra lại URL";
+      els.aiOverlay.textContent = "AI Sạt lở: Lỗi tải mô hình (kiểm tra đường dẫn Teachable Machine)";
+      if (els.aiModelStatus) els.aiModelStatus.textContent = "Lỗi tải liên kết Teachable Machine — kiểm tra lại URL";
       els.btnLoadTmAi.disabled = false;
       els.btnLoadTmAi.textContent = "🧠 Bật AI Sạt lở";
       tmLoading = false;
@@ -1895,6 +3031,7 @@ if (els.btnLoadTmAi) {
     tmLoading = false;
     els.btnLoadTmAi.disabled = false;
 
+    if (ticket !== cameraVersion || !isCurrentUserAdmin) return;
     // Nếu không bật chạy song song thì tự tắt COCO-SSD để nhẹ máy
     if (cocoRunning && !(els.chkAiParallel && els.chkAiParallel.checked)) {
       stopCocoAi(false);
@@ -1906,7 +3043,7 @@ if (els.btnLoadTmAi) {
     updateAiModeStatusLabel();
     els.aiOverlay.textContent = activeMediaSource
       ? "AI Sạt lở: Đang quét khung hình..."
-      : 'AI Sạt lở: Đã bật — Hãy bấm "Kết nối CAM" hoặc "Webcam"';
+      : 'AI Sạt lở: Đã bật — Hãy bấm "Bật Camera"';
 
     if (!aiLoopActive) {
       aiLoopActive = true;
@@ -1915,16 +3052,17 @@ if (els.btnLoadTmAi) {
   });
 }
 
-async function runAiLoop() {
+async function runAiLoop(version = aiVersion) {
+  if (version !== aiVersion) return;
   if (!isAnyAiRunning() || !isCurrentUserAdmin) {
     aiLoopActive = false;
     return;
   }
 
   if (!activeMediaSource) {
-    els.aiOverlay.textContent = 'AI: Đã bật — Hãy bấm "Kết nối CAM" hoặc "Webcam"';
+    els.aiOverlay.textContent = 'AI: Đã bật — Hãy bấm "Bật Camera"';
     clearAiOverlayCanvas();
-    setTimeout(runAiLoop, 450);
+    setTimeout(() => runAiLoop(version), 450);
     return;
   }
 
@@ -1936,7 +3074,7 @@ async function runAiLoop() {
     srcW = activeMediaSource.videoWidth;
     srcH = activeMediaSource.videoHeight;
   } else {
-    ready = activeMediaSource.complete && activeMediaSource.naturalWidth > 0;
+    ready = activeMediaSource.naturalWidth > 0;
     srcW = activeMediaSource.naturalWidth;
     srcH = activeMediaSource.naturalHeight;
   }
@@ -1955,6 +3093,8 @@ async function runAiLoop() {
       // 1. Chế độ 1: COCO-SSD Nhận diện người
       if (cocoRunning && cocoModel) {
         const predictions = await cocoModel.detect(aiFrameCanvas);
+        if (version !== aiVersion || !isCurrentUserAdmin) return;
+        if (!cocoRunning) return runAiLoop(version);
         detectedPersons = predictions
           .filter((p) => p.class === "person" && p.score >= PERSON_SCORE_THRESHOLD)
           .sort((a, b) => b.score - a.score);
@@ -1991,6 +3131,8 @@ async function runAiLoop() {
       // 2. Chế độ 2: Teachable Machine Nhận diện sạt lở / ngập nước (an_toan, sat_lo, ngap_nuoc)
       if (tmRunning && tmModel) {
         const tmPreds = await tmModel.predict(aiFrameCanvas);
+        if (version !== aiVersion || !isCurrentUserAdmin) return;
+        if (!tmRunning) return runAiLoop(version);
         tmPreds.sort((a, b) => b.probability - a.probability);
         const top = tmPreds[0];
         const topPct = Math.round((top?.probability || 0) * 100);
@@ -2057,7 +3199,7 @@ async function runAiLoop() {
     }
   }
 
-  setTimeout(runAiLoop, 380);
+  setTimeout(() => runAiLoop(version), 380);
 }
 
 // Khởi chạy ứng dụng

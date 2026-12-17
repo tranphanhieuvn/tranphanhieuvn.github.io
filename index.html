@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#0ea5e9" />
+  <meta name="theme-color" content="#081522" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
   <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png" />
@@ -11,800 +11,513 @@
   <title>ROBOT PWA-LINK | Giám sát Sạt lở &amp; Ngập lụt Cao Bằng</title>
 
   <!-- Chart.js cho biểu đồ cảm biến thời gian thực -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <!-- TensorFlow.js, COCO-SSD (Người) & Teachable Machine (Sạt lở/Ngập) -->
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.5/dist/teachablemachine-image.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <!-- Leaflet.js cho bản đồ giám sát sạt lở & chỉ đường sơ tán -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
   <style>
     :root {
-      --bg: #0b1120;
-      --surface: #151e32;
-      --surface-2: #1e293b;
-      --border: #334155;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --safe: #22c55e;
-      --warn: #f59e0b;
-      --danger: #ef4444;
+      color-scheme: dark;
+      --surface:#101f32; --border:#253a50; --text:#f0f7ff; --muted:#a1b6cc;
+      --accent:#5cdbfd; --safe:#49e6b0; --warn:#ffc05b; --danger:#ff6d7e;
+      --gap:clamp(12px,1.25vw,20px);
     }
-
-    * { box-sizing: border-box; }
-    body:not(.role-admin) .admin-only {
-      display: none !important;
-    }
-
+    * { box-sizing:border-box }
+    body:not(.role-admin) .admin-only, .role-admin .guest, .role-admin #btn-admin-login, [hidden] { display:none!important }
     body {
-      position: relative;
-      margin: 0;
-      padding: 18px 18px 90px;
-      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-      background:
-        radial-gradient(circle at 12% 8%, rgba(14, 165, 233, 0.16) 0%, transparent 38%),
-        radial-gradient(circle at 88% 14%, rgba(34, 197, 94, 0.10) 0%, transparent 34%),
-        radial-gradient(circle at 50% 95%, rgba(99, 102, 241, 0.12) 0%, transparent 45%),
-        #060b16;
-      background-attachment: fixed;
-      color: var(--text);
-      line-height: 1.5;
-      min-height: 100vh;
+      margin:0; padding:0 clamp(14px,3.8vw,68px) 98px; color:var(--text);
+      overflow-x:clip;
+      background:radial-gradient(ellipse at 12% 0%,#08354d99,transparent 54%),
+                 radial-gradient(ellipse at 96% 42%,#1c2b5d99,transparent 56%),
+                 radial-gradient(circle at 50% 100%,#0c264066,transparent 50%), #060f1d;
+      background-attachment:fixed; min-height:100vh;
+      font:14px/1.48 "Segoe UI",system-ui,-apple-system,sans-serif;
+      font-variant-numeric:tabular-nums;
+      -webkit-font-smoothing:antialiased;
     }
-
-    body::before {
-      content: "";
-      position: fixed;
-      top: 50%;
-      left: 50%;
-      width: min(420px, 66vw);
-      height: min(420px, 66vw);
-      transform: translate(-50%, -50%);
-      background: url('logo_truong.png') center / contain no-repeat;
-      border-radius: 28px;
-      opacity: 0.06;
-      filter: grayscale(15%);
-      pointer-events: none;
-      z-index: 0;
+    .container { max-width:1430px; margin:auto; display:flex; flex-direction:column }
+    header { order:1 }
+    .tools { order:2 }
+    #overview { order:3 }
+    #voice-warning-notice { order:4 }
+    .grid-4 { order:5 }
+    body.role-admin .cockpit-grid { order:6 }
+    body.role-admin .analytics-grid { order:7 }
+    body.role-user .analytics-grid { order:6 }
+    body.role-user .cockpit-grid { order:7; grid-template-columns:minmax(0,1fr) }
+    .history-section { order:8; margin-top:var(--gap) }
+    header,.connections,.header-actions,.brand,.tools,.station strong,.card-header,.card-header>span,button {
+      display:flex; align-items:center; gap:10px;
     }
-
-    .container { position: relative; z-index: 1; max-width: 1340px; margin: 0 auto; }
-
-    /* Header */
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 14px;
-      padding: 14px 18px;
-      margin-bottom: 14px;
-      border-radius: 16px;
-      background: rgba(15, 23, 42, 0.72);
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border: 1px solid rgba(148, 163, 184, 0.18);
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      min-width: 0;
-    }
-    .brand-logo {
-      width: 52px;
-      height: 52px;
-      flex: 0 0 auto;
-      object-fit: contain;
-      background: #ffffff;
-      padding: 4px;
-      border-radius: 12px;
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-    }
-    .brand-text {
-      min-width: 0;
-    }
-    .brand h1 {
-      margin: 0;
-      font-size: 21px;
-      color: var(--accent);
-      letter-spacing: 0.3px;
-    }
-    .brand .sub {
-      font-size: 13px;
-      color: var(--muted);
-    }
-    .header-actions {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-    }
+    header { min-height:88px; justify-content:space-between; padding:16px 0 14px; gap:14px; flex-wrap:wrap }
+    .brand { min-width:0 }
+    .brand img { border-radius:15px; flex:none; box-shadow:0 0 0 1px #42dfee52,0 6px 24px #13e7e422 }
+    h1,h2 { margin:0; line-height:1.2; font-weight:750 }
+    h1 { font-size:clamp(19px,1.7vw,23px); letter-spacing:.02em }
+    h1 span { color:#60e6e3 }
+    .sub,.meta,.station div,.voice-notice { font-size:13px; color:var(--muted) }
+    .sub { margin-top:3px }
+    .connections { margin-left:auto; margin-right:6px; gap:16px; flex-wrap:wrap }
     .pill {
-      padding: 7px 13px;
-      border-radius: 999px;
-      font-size: 12.5px;
-      font-weight: 700;
-      white-space: nowrap;
-      backdrop-filter: blur(8px);
+      font-size:12.5px; font-weight:600; color:#cfe0f0;
+      display:inline-flex; align-items:center; gap:8px;
+      padding:5px 11px; border-radius:999px;
+      background:rgba(15,31,51,0.65); border:1px solid rgba(160,206,255,0.14);
+      backdrop-filter:blur(10px);
     }
-    .pill-online { background: rgba(34,197,94,0.18); color: #4ade80; border: 1px solid rgba(34,197,94,0.65); box-shadow: 0 0 12px rgba(34,197,94,0.18); }
-    .pill-demo   { background: rgba(245,158,11,0.18); color: #fbbf24; border: 1px solid rgba(245,158,11,0.65); }
-    .pill-offline{ background: rgba(239,68,68,0.18); color: #f87171; border: 1px solid rgba(239,68,68,0.65); }
-
-    /* Role Banner */
-    .role-banner {
-      display: none;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-      padding: 10px 16px;
-      margin-bottom: 16px;
-      border-radius: 12px;
-      font-size: 13.5px;
-      font-weight: 700;
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
+    .pill::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--dot,#97abc2); box-shadow:0 0 10px var(--dot,#97abc2) }
+    .pill-online { --dot:var(--safe); border-color:rgba(73,230,176,0.28) }
+    .pill-demo { --dot:var(--warn); border-color:rgba(255,192,91,0.3) }
+    .pill-offline { --dot:var(--danger); border-color:rgba(255,109,126,0.28) }
+    .tools {
+      flex-wrap:wrap; margin-bottom:14px; padding:10px 14px; border-radius:14px;
+      background:rgba(16,31,50,0.58); border:1px solid rgba(160,206,255,0.14); backdrop-filter:blur(14px);
     }
-    .role-banner-user {
-      background: linear-gradient(90deg, rgba(14, 165, 233, 0.16), rgba(30, 41, 59, 0.72));
-      border: 1px solid rgba(56, 189, 248, 0.45);
-      color: #bae6fd;
-      box-shadow: 0 6px 20px rgba(14, 165, 233, 0.12);
-    }
-    .role-banner-admin {
-      background: linear-gradient(90deg, rgba(245, 158, 11, 0.16), rgba(30, 41, 59, 0.72));
-      border: 1px solid rgba(251, 191, 36, 0.45);
-      color: #fde68a;
-      box-shadow: 0 6px 20px rgba(245, 158, 11, 0.12);
-    }
+    .tools strong { color:var(--warn); font-size:13.5px }
+    #user-email-badge { margin-right:auto; color:var(--muted); font-size:12.5px }
     .voice-notice {
-      display: none;
-      padding: 9px 14px;
-      margin-bottom: 14px;
-      border-radius: 10px;
-      font-size: 12.5px;
-      font-weight: 600;
-      background: rgba(245, 158, 11, 0.14);
-      border: 1px solid rgba(251, 191, 36, 0.45);
-      color: #fde68a;
+      margin-top:12px; padding:10px 14px; border-radius:12px;
+      background:rgba(255,192,91,0.12); border:1px solid rgba(255,192,91,0.38); color:#ffe1a5; font-weight:600;
     }
-
     button {
-      cursor: pointer;
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      background: rgba(30, 41, 59, 0.88);
-      color: var(--text);
-      padding: 8px 14px;
-      min-height: 38px;
-      border-radius: 10px;
-      font-weight: 600;
-      font-size: 13px;
-      white-space: nowrap;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      transition: all 0.16s ease;
+      min-height:40px; padding:9px 15px; justify-content:center; gap:7px;
+      border-radius:11px; border:1px solid #365169; cursor:pointer;
+      font:600 13px/1.35 "Segoe UI",system-ui,-apple-system,sans-serif; color:#e6f2ff;
+      background:#1a2e44ad; transition:filter .15s,transform .15s,border-color .15s,box-shadow .15s;
+      touch-action:manipulation;
     }
-    button:hover { border-color: var(--accent); background: #26354d; }
-    button:active { transform: scale(0.97); }
-    button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
-    .btn-primary { background: linear-gradient(135deg, #0284c7, #0369a1); border-color: #38bdf8; color: #fff; }
-    .btn-primary:hover { background: linear-gradient(135deg, #0ea5e9, #0284c7); }
-    .btn-danger  { background: linear-gradient(135deg, #dc2626, #b91c1c); border-color: #f87171; color: #fff; }
-    .btn-danger:hover { background: linear-gradient(135deg, #ef4444, #dc2626); }
-    .btn-success { background: linear-gradient(135deg, #16a34a, #15803d); border-color: #4ade80; color: #fff; }
-    .btn-success:hover { background: linear-gradient(135deg, #22c55e, #16a34a); }
+    button:hover:not(:disabled) { filter:brightness(1.16); border-color:var(--accent); box-shadow:0 4px 14px rgba(14,165,233,0.16) }
+    button:active:not(:disabled) { transform:translateY(1px) }
+    button:disabled { opacity:.46; cursor:not-allowed }
+    :focus-visible { outline:3px solid var(--accent); outline-offset:3px }
+    .btn-primary { background:linear-gradient(125deg,#106597,#1748a2); border-color:#3589cb; color:#fff }
+    .btn-success { background:#0b483f88; border-color:#217065; color:#82f2cd }
+    .btn-danger { background:linear-gradient(135deg,#c91d3b,#9f122d); border-color:#ef516d; color:#fff }
+    .ico { width:21px; height:21px; flex:none; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round }
 
-    /* Popup Banner */
+    @keyframes sosAura {
+      0%,100% { box-shadow:0 0 0 5px #fa304224,0 10px 28px #a9002785 }
+      50% { box-shadow:0 0 0 11px #fa304210,0 12px 34px #d90429aa }
+    }
+    .sos-fab {
+      position:fixed; bottom:max(20px,env(safe-area-inset-bottom)); right:clamp(16px,3.5vw,56px);
+      z-index:1500; font-size:15px; font-weight:800; letter-spacing:.03em; gap:10px;
+      color:#fff; border:1px solid #ff8999; background:linear-gradient(120deg,#f32945,#c91537);
+      border-radius:40px; padding:15px 24px;
+      box-shadow:0 0 0 5px #fa304222,0 10px 28px #a9002785;
+      animation:sosAura 2.2s ease-in-out infinite;
+    }
     .popup-banner {
-      position: fixed;
-      top: -100px;
-      left: 50%;
-      transform: translateX(-50%);
-      background: rgba(220, 38, 38, 0.96);
-      backdrop-filter: blur(10px);
-      border: 1px solid #fca5a5;
-      color: #fff;
-      padding: 13px 24px;
-      border-radius: 12px;
-      font-weight: 700;
-      box-shadow: 0 12px 32px rgba(0,0,0,0.55);
-      z-index: 2500;
-      transition: top 0.35s ease;
-      max-width: 92vw;
-      text-align: center;
+      position:fixed; z-index:1600; top:12px; left:50%; transform:translate(-50%,-160%); transition:transform .22s ease;
+      background:linear-gradient(135deg,#991230,#7f0e27); border:1px solid #ff7e96; box-shadow:0 14px 40px #0009;
+      width:min(92vw,700px); border-radius:14px; padding:13px 16px; text-align:center; font-weight:650; pointer-events:none;
     }
-    .popup-banner.show { top: 18px; }
-
-    /* Sensor Grid */
-    .grid-4 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 16px;
-      margin-bottom: 18px;
+    .popup-banner.show { transform:translate(-50%,0) }
+    #overview {
+      --tone:var(--accent); isolation:isolate; position:relative; overflow:hidden;
+      display:flex; align-items:center; gap:20px; padding:22px 28px; border-radius:21px;
+      background:linear-gradient(108deg,color-mix(in srgb,var(--tone) 15%,#0a1d2b),#0c1f31b8 58%,#0b1c30);
+      border:1px solid color-mix(in srgb,var(--tone) 58%,transparent);
+      backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
+      box-shadow:0 12px 32px rgba(0,0,0,0.28),0 0 26px color-mix(in srgb,var(--tone) 13%,transparent),inset 0 1px 0 rgba(255,255,255,0.09);
     }
-    .grid-2 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-      gap: 16px;
-      margin-bottom: 18px;
-    }
-
+    #overview[data-level="safe"] { --tone:var(--safe) }
+    #overview[data-level="warn"] { --tone:var(--warn) }
+    #overview[data-level="danger"] { --tone:var(--danger) }
+    .terrain { position:absolute; width:58%; height:100%; left:27%; bottom:0; color:var(--tone); z-index:-1; opacity:.49; mask-image:linear-gradient(90deg,transparent,#000 38%,#000 66%,transparent) }
+    .signal { flex:none; display:grid; place-items:center; width:68px; height:68px; border-radius:50%; color:var(--tone); border:1px solid; box-shadow:0 0 0 7px #aadeff09,inset 0 0 15px #aadeff1a }
+    .signal .ico { width:38px; height:38px; stroke-width:1.6 }
+    .eyebrow { font-size:11.5px; font-weight:700; letter-spacing:.14em; text-transform:uppercase; color:#cfe0ec }
+    #overview-title { color:var(--tone); font-size:clamp(24px,2.1vw,33px); margin:2px 0 4px; letter-spacing:.02em }
+    #overview-detail { font-size:13.5px; color:#d3e3f2 }
+    .station { text-align:right; margin-left:auto; flex:none }
+    .station strong { gap:6px; font-size:15px }
+    .station div { margin-top:6px }
+    .station .ico { color:var(--tone); width:17px }
+    .grid-4,.grid-2 { display:grid; gap:var(--gap); margin-top:var(--gap); grid-template-columns:repeat(2,minmax(0,1fr)) }
+    .grid-4 { grid-template-columns:repeat(4,minmax(0,1fr)) }
+    .role-admin .history { grid-column:1/-1 }
     .card {
-      background: linear-gradient(165deg, rgba(23, 34, 58, 0.82), rgba(12, 19, 36, 0.88));
-      backdrop-filter: blur(16px);
-      -webkit-backdrop-filter: blur(16px);
-      border: 1px solid rgba(148, 163, 184, 0.18);
-      border-radius: 18px;
-      padding: 18px;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-      transition: transform 0.2s ease, border-color 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
+      min-width:0; padding:clamp(16px,1.45vw,24px); border-radius:18px; border:1px solid rgba(160,206,255,0.17);
+      background:linear-gradient(132deg,rgba(21,42,64,0.78),rgba(12,24,42,0.9));
+      backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px);
+      box-shadow:0 10px 30px rgba(0,0,0,0.24),inset 0 1px 0 rgba(243,251,255,0.08);
+      transition:border-color .18s ease,box-shadow .18s ease;
     }
-    .card:hover {
-      border-color: rgba(56,189,248,0.45);
-      box-shadow: 0 14px 36px rgba(2,132,199,0.18), inset 0 1px 0 rgba(255,255,255,0.1);
+    .card-header { justify-content:space-between; font-size:16.5px; margin-bottom:14px; font-weight:650 }
+    .card-header small { font-size:12px; color:var(--muted); font-weight:500 }
+    .card-header .ico { color:var(--accent) }
+    #card-water { --tint:#59cbff }
+    #card-soil { --tint:#58e0a6 }
+    #card-accel { --tint:#ffbf67 }
+    #card-dist { --tint:#b09aff }
+    .grid-4 .card {
+      display:flex; flex-direction:column;
+      background:radial-gradient(circle at 100% 0,color-mix(in srgb,var(--tint) 11%,transparent),transparent 56%),linear-gradient(132deg,rgba(23,44,66,0.85),rgba(15,28,48,0.95));
     }
-    .card-safe {
-      border-color: rgba(34, 197, 94, 0.45);
-      box-shadow: 0 10px 28px rgba(0,0,0,0.36), 0 0 20px rgba(34, 197, 94, 0.14), inset 0 1px 0 rgba(74, 222, 128, 0.18);
-    }
-    .card-warn {
-      border-color: rgba(245, 158, 11, 0.65);
-      background: linear-gradient(165deg, rgba(48, 35, 15, 0.84), rgba(20, 17, 13, 0.90));
-      box-shadow: 0 10px 28px rgba(0,0,0,0.38), 0 0 22px rgba(245, 158, 11, 0.22), inset 0 1px 0 rgba(251, 191, 36, 0.22);
-    }
-    .person-badge-overlay {
-      position: absolute;
-      top: 10px;
-      right: 10px;
-      background: rgba(220, 38, 38, 0.92);
-      border: 1px solid #fecaca;
-      color: #fff;
-      padding: 6px 12px;
-      border-radius: 999px;
-      font-size: 12.5px;
-      font-weight: 800;
-      box-shadow: 0 0 16px rgba(239,68,68,0.75);
-      animation: sosPulse 1.2s infinite;
-    }
-    .card-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 10px;
-      font-size: 14px;
-      color: var(--muted);
-      font-weight: 600;
-    }
-    .big-val {
-      font-size: 26px;
-      font-weight: 800;
-      margin: 4px 0;
-    }
-    .meta { font-size: 12px; color: var(--muted); }
-
-    .bar-bg {
-      height: 10px;
-      background: #334155;
-      border-radius: 999px;
-      overflow: hidden;
-      margin: 8px 0;
-    }
-    .bar-fill {
-      height: 100%;
-      width: 0%;
-      transition: width 0.35s ease, background 0.35s ease;
-    }
-
-    @keyframes pulseDanger {
-      0%   { box-shadow: 0 0 0 0 rgba(239,68,68,0.65); border-color: var(--danger); }
-      50%  { box-shadow: 0 0 18px 4px rgba(239,68,68,0.85); background: #2c1215; }
-      100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.65); border-color: var(--danger); }
-    }
-    .card-danger { animation: pulseDanger 1.4s infinite; }
+    .grid-4 .card-header { justify-content:flex-start; font-size:15px; color:#d6e4f1; margin-bottom:10px }
+    .grid-4 .ico { width:34px; height:34px; padding:6px; border-radius:11px; color:var(--tint); background:color-mix(in srgb,var(--tint) 14%,transparent) }
+    .big-val { font-size:clamp(22px,2vw,31px); line-height:1.2; font-weight:750; margin:0 0 8px; color:var(--text) }
+    .grid-4 .meta { margin-top:auto }
+    .grid-4 .card-safe { border-color:rgba(73,230,176,0.34) }
+    .grid-4 .card-warn { border-color:#ffc05ba1; box-shadow:inset 0 0 24px #ffc05b14,0 8px 24px rgba(0,0,0,0.22) }
+    .grid-4 .card-danger { border-color:var(--danger); box-shadow:inset 0 0 30px #ff374322,0 0 20px #ff37432a }
+    .card-danger .big-val { color:var(--danger) }
+    .card-warn .big-val { color:var(--warn) }
+    .bar-bg { height:6px; border-radius:6px; background:#30445c; margin-bottom:8px; overflow:hidden }
+    .bar-fill { height:100%; width:0; transition:width .25s ease,background .25s ease }
+    .person-badge-overlay { position:absolute; top:10px; right:10px; padding:6px 11px; background:#b91c3a; border:1px solid #fecaca; color:#fff; border-radius:999px; font-size:12px; font-weight:750 }
 
     /* Remote Control Pad */
     .dpad-wrapper {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 12px;
+      display:flex; flex-direction:column; align-items:center; gap:12px;
     }
     .mode-switch {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      width: 100%;
-      justify-content: center;
+      display:flex; flex-wrap:wrap; gap:8px; width:100%; justify-content:center;
     }
-    .mode-switch button { flex: 1 1 auto; }
+    .mode-switch button { flex:1 1 110px; }
     .dpad {
-      display: grid;
-      grid-template-columns: repeat(3, 76px);
-      grid-template-rows: repeat(3, 62px);
-      gap: 8px;
-      user-select: none;
+      display:grid;
+      grid-template-columns:repeat(3,76px);
+      grid-template-rows:repeat(3,62px);
+      gap:8px;
+      user-select:none;
     }
     .dpad button {
-      font-size: 20px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      border-radius: 12px;
-      background: #1e293b;
-      touch-action: manipulation;
+      font-size:20px; display:flex; align-items:center; justify-content:center;
+      border-radius:12px; background:#1e293b; touch-action:none;
     }
-    .dpad button.active-cmd {
-      background: #0284c7;
-      border-color: #38bdf8;
+    .dpad button.active-cmd { background:#0284c7; border-color:#38bdf8; }
+    .dpad .stop-btn { background:#991b1b; border-color:#ef4444; font-size:13px; font-weight:800; }
+    .btn-estop {
+      width:100%; min-height:52px; font-size:15px; font-weight:800; letter-spacing:.04em;
+      box-shadow:0 0 0 3px rgba(239,68,68,0.22),0 8px 22px rgba(185,28,28,0.45);
     }
-    .dpad .stop-btn {
-      background: #991b1b;
-      border-color: #ef4444;
-      font-size: 13px;
-      font-weight: 800;
+    .ctrl-telemetry-grid {
+      width:100%; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px;
+    }
+    .ctrl-stat {
+      padding:8px 10px; border-radius:10px;
+      background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.22);
+      display:flex; flex-direction:column; gap:2px; min-width:0;
+    }
+    .ctrl-stat small { font-size:11px; color:var(--muted); }
+    .ctrl-stat-val { font-size:12.5px; font-weight:700; color:var(--text); overflow-wrap:anywhere; }
+    .cmd-feedback {
+      width:100%; font-size:12px; font-weight:600; padding:7px 10px; border-radius:9px;
+      background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.22);
+      color:#cbd5e1; text-align:center;
+    }
+    .cmd-feedback.cmd-ok {
+      background:rgba(34,197,94,0.14); border-color:rgba(74,222,128,0.45); color:#86efac;
+    }
+    .cmd-feedback.cmd-err {
+      background:rgba(239,68,68,0.16); border-color:rgba(248,113,113,0.55); color:#fecaca;
     }
     .auto-control-panel {
-      width: 100%;
-      margin-top: 4px;
-      padding-top: 12px;
-      border-top: 1px solid rgba(148, 163, 184, 0.18);
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
+      width:100%; margin-top:4px; padding-top:12px;
+      border-top:1px solid rgba(148,163,184,0.18);
+      display:flex; flex-direction:column; gap:10px;
     }
-    .auto-patrol-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      width: 100%;
-    }
-    .auto-patrol-row button {
-      flex: 1 1 150px;
-    }
+    .auto-patrol-row { display:flex; flex-wrap:wrap; gap:8px; width:100%; }
+    .auto-patrol-row button { flex:1 1 150px; }
     .auto-status-pill {
-      font-size: 12.5px;
-      font-weight: 700;
-      padding: 7px 11px;
-      border-radius: 9px;
-      background: rgba(15, 23, 42, 0.72);
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      color: #cbd5e1;
-      text-align: center;
+      font-size:12.5px; font-weight:700; padding:8px 12px; border-radius:10px;
+      background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.25);
+      color:#cbd5e1; text-align:center;
     }
     .auto-status-pill.is-auto {
-      background: rgba(14, 165, 233, 0.18);
-      border-color: rgba(56, 189, 248, 0.65);
-      color: #7dd3fc;
+      background:rgba(14,165,233,0.18); border-color:rgba(56,189,248,0.65); color:#7dd3fc;
     }
-    .auto-script-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      width: 100%;
-      align-items: center;
-    }
+    .auto-script-row { display:flex; flex-wrap:wrap; gap:8px; width:100%; align-items:center; }
     .auto-script-row input {
-      flex: 1 1 180px;
-      min-width: 150px;
-      background: rgba(15, 23, 42, 0.9);
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      color: var(--text);
-      padding: 9px 12px;
-      min-height: 38px;
-      border-radius: 10px;
-      font-size: 13px;
+      flex:1 1 180px; min-width:140px;
+      background:rgba(15,23,42,0.9); border:1px solid rgba(148,163,184,0.25); color:var(--text);
+      padding:9px 12px; min-height:40px; border-radius:10px; font-size:13px;
     }
 
     /* Camera & AI Box */
-    .cam-controls {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 10px;
-    }
+    .cam-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
     .cam-controls input {
-      flex: 1 1 200px;
-      min-width: 180px;
-      background: rgba(15, 23, 42, 0.9);
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      color: var(--text);
-      padding: 9px 12px;
-      min-height: 38px;
-      border-radius: 10px;
-      font-size: 13px;
+      flex:1 1 200px; min-width:160px;
+      background:rgba(15,23,42,0.9); border:1px solid rgba(148,163,184,0.25); color:var(--text);
+      padding:9px 12px; min-height:40px; border-radius:10px; font-size:13px;
     }
     .cam-note {
-      font-size: 12px;
-      line-height: 1.4;
-      color: #fde68a;
-      background: rgba(245, 158, 11, 0.12);
-      border: 1px solid rgba(245, 158, 11, 0.35);
-      border-radius: 10px;
-      padding: 8px 11px;
-      margin-bottom: 10px;
+      font-size:12.5px; line-height:1.45; margin:12px 0 0; padding:9px 12px;
+      color:#afc2d8; border-left:3px solid #4e738c; background:#0a172680;
+      border-radius:4px 10px 10px 4px; overflow-wrap:anywhere;
     }
-    .cam-note.https-warn {
-      background: rgba(239, 68, 68, 0.16);
-      border-color: rgba(248, 113, 113, 0.55);
-      color: #fecaca;
-    }
+    .cam-note.https-warn { color:#ffe1a5; background:#ffba4b14; border-color:var(--warn) }
     .ai-mode-toggle {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12.5px;
-      color: var(--text);
-      background: rgba(15, 23, 42, 0.72);
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      border-radius: 10px;
-      padding: 7px 11px;
-      min-height: 38px;
-      cursor: pointer;
-      white-space: nowrap;
-      user-select: none;
+      display:inline-flex; align-items:center; gap:7px; font-size:12.5px; color:var(--text);
+      background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.25);
+      border-radius:10px; padding:7px 11px; min-height:40px; cursor:pointer; white-space:nowrap; user-select:none;
     }
     .ai-mode-toggle input[type="checkbox"] {
-      width: 16px;
-      height: 16px;
-      min-width: 16px;
-      margin: 0;
-      accent-color: #22c55e;
-      cursor: pointer;
+      width:16px; height:16px; min-width:16px; flex:none; margin:0; accent-color:#22c55e; cursor:pointer;
     }
     .cam-viewport {
-      position: relative;
-      width: 100%;
-      aspect-ratio: 16 / 9;
-      background: #020617;
-      border-radius: 10px;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--muted);
-      font-size: 13px;
+      position:relative; width:100%; aspect-ratio:16 / 9; max-height:380px;
+      background:radial-gradient(ellipse at center,#122942,#070f1b);
+      border-radius:12px; overflow:hidden; border:1px solid var(--border);
+      display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:13px;
     }
-    .cam-viewport img, .cam-viewport video {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      display: none;
-    }
-    .ai-bbox-canvas {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-    }
+    .cam-viewport img, .cam-viewport video { width:100%; height:100%; object-fit:contain; display:none; }
+    .ai-bbox-canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
     .ai-badge-overlay {
-      position: absolute;
-      bottom: 10px;
-      left: 10px;
-      background: rgba(15,23,42,0.85);
-      border: 1px solid var(--accent);
-      padding: 6px 12px;
-      border-radius: 8px;
-      font-size: 13px;
-      font-weight: 700;
+      position:absolute; bottom:10px; left:10px; right:10px; width:max-content; max-width:calc(100% - 20px);
+      background:rgba(15,23,42,0.88); border:1px solid var(--accent);
+      padding:6px 12px; border-radius:8px; font-size:12.5px; font-weight:700;
     }
+    #cam-placeholder { display:grid; justify-items:center; gap:10px; text-align:center; padding:16px; max-width:92% }
+    #cam-placeholder .ico { width:38px; height:38px; stroke-width:1.4 }
+    .ai-panel { padding-top:14px }
+    #camera-status[data-live] { color:var(--safe); font-weight:600 }
 
-    /* Chart */
-    .chart-box { height: 240px; }
-
-    /* Table */
-    .table-wrap { max-height: 260px; overflow-y: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td {
-      padding: 9px 10px;
-      border-bottom: 1px solid #263244;
-      text-align: left;
+    /* Chart, Map & Table */
+    #map,.chart-box { position:relative; height:clamp(245px,21vw,335px) }
+    #sensorChart { max-width:100% }
+    #map { width:100%; border-radius:12px; border:1px solid var(--border); background:#0f172a; z-index:1; }
+    #map>.meta,#chart-wait {
+      position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+      text-align:center; width:max-content; max-width:90%; background:#0e1c30dd; padding:8px 14px; border-radius:9px;
     }
-    th { color: var(--accent); position: sticky; top: 0; background: var(--surface); }
-    .tag {
-      padding: 2px 8px;
-      border-radius: 6px;
-      font-weight: 700;
-      font-size: 11.5px;
+    .map-info { margin-top:8px; font-size:12px; color:var(--muted); line-height:1.45; }
+    .map-info.warn-far {
+      color:#fecaca; background:rgba(239,68,68,0.14); border:1px solid rgba(248,113,113,0.45);
+      border-radius:10px; padding:9px 11px; font-weight:600;
     }
-    .tag-danger { background: rgba(239,68,68,0.2); color: #f87171; }
-    .tag-warn   { background: rgba(245,158,11,0.2); color: #fbbf24; }
-    .tag-safe   { background: rgba(34,197,94,0.2); color: #4ade80; }
-
-    /* Leaflet Map */
-    #map {
-      height: 280px;
-      width: 100%;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: #0f172a;
-      z-index: 1;
+    .map-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
+    .map-toolbar select {
+      flex:1 1 200px; min-width:170px;
+      background:rgba(15,23,42,0.9); border:1px solid rgba(148,163,184,0.28); color:var(--text);
+      padding:8px 11px; min-height:38px; border-radius:10px; font-size:12.5px;
     }
-    .map-info {
-      margin-top: 8px;
-      font-size: 12.5px;
-      color: var(--muted);
+    .map-gps-status { margin-top:6px; font-size:12px; color:#93c5fd; }
+    .map-legend { display:flex; flex-wrap:wrap; gap:12px; margin-top:8px; font-size:12px; color:var(--muted); }
+    .map-pin-wrap { background:transparent; border:0; }
+    .map-pin {
+      width:34px; height:34px; border-radius:50%;
+      display:grid; place-items:center; font-size:17px;
+      border:2px solid #fff; box-shadow:0 4px 12px rgba(0,0,0,0.48);
     }
-
-    /* Floating SOS Button */
-    .sos-fab {
-      position: fixed;
-      bottom: 22px;
-      right: 22px;
-      z-index: 1500;
-      background: linear-gradient(135deg, #dc2626, #991b1b);
-      color: #fff;
-      border: 2px solid #fca5a5;
-      border-radius: 999px;
-      padding: 14px 22px;
-      font-size: 15px;
-      font-weight: 800;
-      letter-spacing: 0.4px;
-      box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75);
-      animation: sosPulse 1.3s infinite;
+    .map-pin-station { background:#0284c7; border-color:#7dd3fc; }
+    .map-pin-safe { background:#16a34a; border-color:#86efac; }
+    .map-pin-user {
+      background:#dc2626; border-color:#fecaca;
+      animation:sosAura 2s ease-in-out infinite;
     }
-    .sos-fab:hover {
-      background: linear-gradient(135deg, #ef4444, #b91c1c);
-      border-color: #fecaca;
+    .map-pin-nearby { background:#0d9488; border-color:#99f6e4; }
+    .nearby-list {
+      margin-top:10px; display:flex; flex-direction:column; gap:6px;
+      max-height:165px; overflow:auto;
     }
-    @keyframes sosPulse {
-      0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75); transform: scale(1); }
-      50% { box-shadow: 0 0 0 14px rgba(239, 68, 68, 0); transform: scale(1.04); }
-      100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); transform: scale(1); }
+    .nearby-item {
+      display:flex; align-items:center; justify-content:space-between; gap:8px;
+      padding:8px 10px; border-radius:10px;
+      background:rgba(15,23,42,0.78); border:1px solid rgba(148,163,184,0.22); font-size:12.5px;
     }
+    .nearby-item small { display:block; color:var(--muted); font-size:11.5px; }
+    .nearby-item button { min-height:32px; padding:5px 10px; font-size:12px; flex:none; }
+    .gmaps-fallback-btn {
+      display:inline-flex; align-items:center; justify-content:center; gap:6px;
+      padding:8px 12px; border-radius:10px; text-decoration:none;
+      font-size:12.5px; font-weight:600; color:#bae6fd;
+      background:rgba(14,165,233,0.14); border:1px solid rgba(56,189,248,0.45);
+    }
+    .table-wrap { max-height:360px; overflow:auto; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th,td { padding:11px 9px; border-bottom:1px solid #263244; text-align:left; white-space:nowrap; }
+    th { color:var(--accent); position:sticky; top:0; background:var(--surface); }
+    #empty-history { padding:42px 0; text-align:center }
+    .table-wrap:has(#log-tbody:not(:empty)) #empty-history { display:none }
+    .tag { padding:3px 9px; border-radius:6px; font-weight:700; font-size:11.5px; }
+    .tag-danger { background:rgba(239,68,68,0.2); color:#f87171; }
+    .tag-warn   { background:rgba(245,158,11,0.2); color:#fbbf24; }
+    .tag-safe   { background:rgba(34,197,94,0.2); color:#4ade80; }
 
     /* Modal & Auth Overlay */
     .modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(2, 6, 23, 0.82);
-      backdrop-filter: blur(6px);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
-      z-index: 2000;
+      position:fixed; inset:0; background:rgba(2,6,23,0.82); backdrop-filter:blur(6px);
+      display:none; align-items:center; justify-content:center; padding:16px; z-index:2000;
     }
-    .modal-backdrop.open { display: flex; }
+    .modal-backdrop.open { display:flex; }
     .modal-box {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      width: 100%;
-      max-width: 520px;
-      padding: 22px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      background:var(--surface); border:1px solid var(--border); border-radius:18px;
+      width:100%; max-width:520px; max-height:92dvh; overflow:auto; padding:22px;
+      box-shadow:0 24px 60px rgba(0,0,0,0.55);
     }
-    .modal-box.wide { max-width: 720px; }
-    .modal-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 14px;
-    }
-    .modal-header h2 {
-      margin: 0;
-      font-size: 18px;
-    }
-    .sos-call-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 12px;
-      margin: 14px 0;
-    }
+    .modal-box.wide { max-width:720px; }
+    .modal-header { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:14px; }
+    .modal-header h2 { margin:0; font-size:18px; }
+    .sos-call-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:14px 0; }
     .sos-call-btn {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 4px;
-      padding: 14px 12px;
-      border-radius: 12px;
-      text-decoration: none;
-      color: #fff;
-      font-weight: 700;
-      background: #dc2626;
-      border: 1px solid #f87171;
-      text-align: center;
+      display:flex; flex-direction:column; align-items:center; gap:4px; padding:14px 12px; border-radius:12px;
+      text-decoration:none; color:#fff; font-weight:700; background:#dc2626; border:1px solid #f87171; text-align:center;
     }
-    .sos-call-btn.medical {
-      background: #0284c7;
-      border-color: #38bdf8;
-    }
-    .sos-call-btn small { font-weight: 500; opacity: 0.9; font-size: 12px; }
+    .sos-call-btn.medical { background:#0284c7; border-color:#38bdf8; }
+    .sos-call-btn small { font-weight:500; opacity:0.9; font-size:12px; }
 
-    #auth-overlay {
-      position: fixed;
-      inset: 0;
-      background: rgba(11, 17, 32, 0.94);
-      backdrop-filter: blur(8px);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
-      z-index: 3000;
-    }
-    #auth-overlay.hidden { display: none; }
+    #auth-overlay { border:0; border-radius:18px; background:transparent; padding:0; width:min(400px,92vw); color:var(--text) }
+    #auth-overlay::backdrop { background:#030c19bf; backdrop-filter:blur(9px) }
     .auth-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      width: 100%;
-      max-width: 400px;
-      padding: 24px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+      background:var(--surface); border:1px solid var(--border); border-radius:18px;
+      width:100%; padding:24px; box-shadow:0 24px 60px rgba(0,0,0,0.6);
     }
-    .auth-card h2 {
-      margin: 0 0 6px;
-      font-size: 20px;
-    }
-    .auth-card p {
-      margin: 0 0 18px;
-      font-size: 13px;
-      color: var(--muted);
-    }
-    .auth-field {
-      margin-bottom: 12px;
-    }
-    .auth-field label {
-      display: block;
-      font-size: 12px;
-      color: var(--muted);
-      margin-bottom: 5px;
-    }
+    .auth-card h2 { margin:0 0 6px; font-size:20px; }
+    .auth-card p { margin:0 0 18px; font-size:13px; color:var(--muted); }
+    .auth-field { margin-bottom:12px; }
+    .auth-field label { display:block; font-size:12px; color:var(--muted); margin-bottom:5px; }
     .auth-field input {
-      width: 100%;
-      background: #0f172a;
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
-      font-size: 14px;
+      width:100%; background:#0f172a; color:var(--text); border:1px solid var(--border);
+      border-radius:10px; padding:10px 12px; font-size:14px;
     }
-    .auth-actions {
-      display: flex;
-      gap: 10px;
-      margin-top: 14px;
-    }
-    .auth-actions button {
-      flex: 1;
-      padding: 10px 12px;
-    }
-    .auth-error {
-      margin-top: 10px;
-      font-size: 12.5px;
-      color: #f87171;
-      min-height: 18px;
-    }
+    .auth-actions { display:flex; gap:10px; margin-top:14px; }
+    .auth-actions button { flex:1; padding:10px 12px; }
+    .auth-error { margin-top:10px; font-size:12.5px; color:#f87171; min-height:18px; }
 
-    /* Giao diện User phóng rộng Biểu đồ & Bản đồ tự nhiên */
-    body.role-user .analytics-grid {
-      grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
-      gap: 18px;
+    /* Responsive Tablet (iPad 820–1366px) & Mobile (320–740px) */
+    @media(max-width:1320px) { #user-email-badge { display:none } .tools strong { margin-right:auto } }
+    @media(max-width:1150px) {
+      header { display:grid; grid-template-columns:1fr auto; gap:12px }
+      .connections { grid-row:2; grid-column:1/-1; margin:0 }
+      .header-actions { grid-column:2; grid-row:1 }
+      .grid-4 .card-header { font-size:14px }
+      .grid-4 .meta { font-size:12px }
+      button { min-height:44px }
     }
-    body.role-user .chart-box {
-      height: 340px;
+    @media(max-width:940px) {
+      .grid-4 { grid-template-columns:repeat(2,minmax(0,1fr)) }
+      .grid-2 { grid-template-columns:minmax(0,1fr) }
+      .grid-4 .card { padding:14px }
+      #map,.chart-box { height:300px }
+      .terrain { left:30% }
+      .summary { min-width:0 }
+      .card-header { font-size:16px }
+      #overview { padding:19px }
+      .signal { width:55px; height:55px }
     }
-    body.role-user #map {
-      height: 350px;
+    @media(max-width:740px) {
+      body { padding:0 12px 92px; --gap:10px }
+      header { display:flex; justify-content:space-between; padding:13px 0 }
+      .header-actions { flex:1 0 100%; gap:8px }
+      .header-actions button { flex:1 1 130px; font-size:12.5px; padding:8px 10px }
+      .brand img { width:44px; height:44px }
+      h1 { font-size:18.5px }
+      .sub { font-size:12px }
+      .connections { gap:8px }
+      .pill { font-size:11.5px; gap:6px; padding:4px 9px }
+      #overview { display:grid; grid-template-columns:auto 1fr; gap:12px; padding:15px; border-radius:16px }
+      #overview-detail { font-size:12.5px }
+      .terrain { width:90%; left:30%; opacity:.24 }
+      .signal { width:44px; height:44px }
+      .signal .ico { width:25px; height:25px }
+      .station { grid-column:1/-1; margin:0; display:flex; flex-wrap:wrap; align-items:center; gap:5px; justify-content:space-between }
+      .station strong,.station div { font-size:11.5px; margin:0 }
+      .station strong { gap:4px }
+      .grid-4 .card { padding:12px; border-radius:14px }
+      .grid-4 .card-header { gap:6px; font-size:13px; min-height:34px; line-height:1.25; flex-wrap:nowrap }
+      .grid-4 .ico { width:27px; height:27px; padding:4px; border-radius:8px }
+      .big-val { font-size:clamp(16px,4.4vw,22px); overflow-wrap:anywhere }
+      .grid-4 .meta { font-size:11.5px; line-height:1.4 }
+      .card { padding:14px }
+      .card-header { flex-wrap:wrap; font-size:15px; gap:6px }
+      .card-header small { font-size:11px }
+      #map,.chart-box { height:245px }
+      .sos-fab { padding:12px 18px; font-size:14px; bottom:max(env(safe-area-inset-bottom),16px) }
+      .sos-call-grid { grid-template-columns:1fr }
+      .dpad { grid-template-columns:repeat(3,minmax(62px,72px)); grid-template-rows:repeat(3,56px) }
+      .cam-controls { min-width:0 }
+      .cam-controls button,.tools button,.auto-patrol-row button,.auto-script-row button { flex:1 1 130px; padding:8px 10px }
+      .ctrl-telemetry-grid { grid-template-columns:1fr }
     }
-
-    /* Tối ưu Tablet (iPad khi đi thi KHKT) & Mobile */
-    @media (max-width: 1024px) {
-      .grid-4 {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-      .grid-2, body.role-user .analytics-grid {
-        grid-template-columns: 1fr;
-      }
-      button {
-        min-height: 44px;
-        padding: 10px 14px;
-        font-size: 13.5px;
-      }
+    @media(max-width:390px) {
+      .grid-4 { grid-template-columns:1fr }
+      .brand img { width:40px; height:40px }
+      h1 { font-size:17px }
+      .sos-fab { right:12px; padding:11px 16px; font-size:13.5px }
     }
-
-    @media (max-width: 640px) {
-      body {
-        padding: 12px 12px 86px;
-      }
-      header {
-        padding: 12px 14px;
-      }
-      .brand {
-        gap: 10px;
-      }
-      .brand-logo {
-        width: 44px;
-        height: 44px;
-        border-radius: 10px;
-      }
-      .brand h1 {
-        font-size: 18px;
-      }
-      .grid-4 {
-        grid-template-columns: 1fr;
-      }
-      .dpad {
-        grid-template-columns: repeat(3, 72px);
-        grid-template-rows: repeat(3, 58px);
-      }
-      .sos-call-grid {
-        grid-template-columns: 1fr;
-      }
-      .sos-fab {
-        bottom: 14px;
-        right: 14px;
-        padding: 13px 18px;
-        font-size: 14px;
-      }
-      .table-wrap {
-        overflow-x: auto;
-      }
-      body.role-user .chart-box,
-      body.role-user #map {
-        height: 280px;
-      }
-    }
+    @media(prefers-reduced-motion:reduce) { * { transition:none!important; animation:none!important } }
   </style>
 </head>
-<body>
+<body class="role-user">
   <div id="popup-alert" class="popup-banner">⚠️ CẢNH BÁO KHẨN CẤP!</div>
 
   <div class="container">
     <header>
       <div class="brand">
-        <img src="logo_truong.png" alt="Huy hiệu Trường THPT Quảng Uyên" class="brand-logo" />
-        <div class="brand-text">
-          <h1>🤖 ROBOT PWA-LINK — AIoT Monitoring Dashboard</h1>
-          <div class="sub">
-            Hệ thống cảnh báo sạt lở &amp; ngập lụt vùng cao (THPT Quảng Uyên – Cao Bằng) •
-            <span id="live-clock">--:--:--</span>
-          </div>
+        <img src="icon-192.png" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
+        <div>
+          <h1>ROBOT <span>PWA-LINK</span></h1>
+          <div class="sub">Cảnh báo sạt lở và ngập lụt vùng cao</div>
         </div>
       </div>
+      <div class="connections">
+        <span id="conn-badge" class="pill">Firebase · Đang kết nối</span>
+        <span id="esp-status-badge" class="pill">ESP32 · Đang chờ</span>
+      </div>
       <div class="header-actions">
-        <span id="conn-badge" class="pill pill-demo">Chế độ: Đang kết nối...</span>
-        <span id="esp-status-badge" class="pill pill-offline">🔴 Robot/ESP32: ĐANG TẮT</span>
-        <span id="user-email-badge" class="pill" style="display:none; background:rgba(56,189,248,0.14); color:#38bdf8;"></span>
-        <button id="btn-view-sos" class="btn-danger admin-only" style="display:none;">🚨 Xem danh sách SOS</button>
-        <button id="btn-trigger-landslide" class="btn-danger admin-only" style="display:none;" title="Giả lập cảnh báo sạt lở khẩn cấp để kiểm tra còi, giọng nói và bản đồ">⚠️ KÍCH HOẠT CẢNH BÁO SẠT LỞ</button>
-        <button id="btn-toggle-voice" class="btn-success" title="Bật/Tắt đọc cảnh báo tiếng Việt">🔊 Giọng nói: BẬT</button>
-        <button id="btn-test-voice" class="admin-only" style="display:none;" title="Kiểm tra loa và kích hoạt Web Speech API">🎙️ Thử giọng</button>
-        <button id="btn-toggle-demo" class="admin-only" style="display:none;" title="Chuyển giữa Firebase thật và dữ liệu mô phỏng demo">⚡ Bật Mô phỏng</button>
-        <button id="btn-export-csv" class="btn-primary admin-only" style="display:none;">📥 Xuất CSV Thực nghiệm</button>
-        <button id="btn-logout" style="display:none;">🚪 Đăng xuất</button>
+        <button id="btn-toggle-voice" class="btn-success" aria-pressed="true">🔊 Giọng nói bật</button>
+        <button id="btn-admin-login" class="btn-primary" aria-haspopup="dialog">🔐 Đăng nhập Quản trị</button>
+        <button id="btn-logout" class="admin-only">Đăng xuất</button>
       </div>
     </header>
 
-    <div id="role-banner" class="role-banner" style="display:none;"></div>
-    <div id="voice-warning-notice" class="voice-notice" style="display:none;">
-      ⚠️ Trình duyệt chưa có giọng đọc tiếng Việt (vi-VN). Vui lòng cài gói giọng Tiếng Việt trong Cài đặt thiết bị / Trình duyệt để nghe cảnh báo bằng giọng nói.
+    <div class="admin-only tools">
+      <strong id="role-banner">👑 Chế độ Quản trị viên</strong>
+      <span id="user-email-badge"></span>
+      <button id="btn-view-sos" class="btn-danger admin-only">🚨 Xem danh sách SOS</button>
+      <button id="btn-trigger-landslide" class="btn-danger admin-only" title="Giả lập cảnh báo sạt lở khẩn cấp để kiểm tra còi, giọng nói và bản đồ">⚠️ KÍCH HOẠT CẢNH BÁO SẠT LỞ</button>
+      <button id="btn-test-voice" class="admin-only" title="Kiểm tra loa và kích hoạt Web Speech API">🎙️ Thử giọng</button>
+      <button id="btn-toggle-demo" class="admin-only" title="Chuyển giữa Firebase thật và dữ liệu mô phỏng demo">⚡ Bật Mô phỏng</button>
+      <button id="btn-export-csv" class="btn-primary admin-only">📥 Xuất CSV Thực nghiệm</button>
+    </div>
+
+    <section id="overview" data-level="wait" aria-label="Tình trạng khu vực">
+      <svg aria-hidden="true" class="terrain" viewBox="0 0 720 140" preserveAspectRatio="none" fill="none" stroke="currentColor">
+        <defs>
+          <path id="ridge" d="M-120 113 Q-60 85 2 94 T120 88 L193 57 Q216 49 246 66 T307 56 L379 21 Q397 12 415 23 L470 60 Q492 74 520 60 L578 40 Q601 35 624 54 L720 102 L810 120"/>
+          <g id="contours">
+            <use href="#ridge"/><use href="#ridge" x="-5" y="5"/>
+            <use href="#ridge" x="-8" y="10"/><use href="#ridge" x="-10" y="15"/>
+          </g>
+        </defs>
+        <g stroke-width=".85" opacity=".7">
+          <use href="#contours"/><use href="#contours" x="-11" y="20"/><use href="#contours" x="-8" y="40"/>
+          <use href="#contours" x="1" y="60"/><use href="#contours" x="15" y="80"/><use href="#contours" x="31" y="100"/>
+        </g>
+        <circle cx="397" cy="17" r="4" fill="currentColor"/><circle cx="397" cy="17" r="11"/>
+      </svg>
+      <div class="signal"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M12 2 3.5 5v6q0 7 8.5 11 8.5-4 8.5-11V5Z M7 12h3l1.5-4 2 8 1.5-4h2"/></svg></div>
+      <div class="summary">
+        <div class="eyebrow">Trạng thái tổng thể</div>
+        <h2 id="overview-title" role="status">CHỜ DỮ LIỆU</h2>
+        <div id="overview-detail">Đang chờ tín hiệu từ trạm quan trắc.</div>
+      </div>
+      <div class="station">
+        <strong><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M19 10q0 4-7 12Q5 14 5 10a7 7 0 1 1 14 0M14.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"/></svg> Quảng Uyên, Cao Bằng</strong>
+        <div><span class="guest">Khách / Người dân · </span><time id="live-clock">--:--:--</time></div>
+      </div>
+    </section>
+
+    <div id="voice-warning-notice" class="voice-notice" style="display:none">
+      ⚠️ Thiết bị chưa có giọng đọc tiếng Việt (vi-VN). Hãy cài gói giọng Tiếng Việt trong Cài đặt thiết bị/trình duyệt để nghe cảnh báo.
     </div>
 
     <!-- 4 CẢM BIẾN THỰC TẾ (Arduino UNO + ESP32-S3) -->
     <section class="grid-4">
       <!-- 1. Mực nước XKC-Y25-V -->
       <div id="card-water" class="card">
-        <div class="card-header"><span>Mực nước (XKC-Y25-V)</span><span>💧</span></div>
-        <div id="val-water" class="big-val" style="color: var(--safe);">AN TOÀN</div>
-        <div id="sub-water" class="meta">Chưa chạm mốc ngập nguy hiểm</div>
+        <div class="card-header"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M12 2C9 7 5 10 5 14a7 7 0 0 0 14 0C19 10 15 7 12 2ZM8 14q0 3 3 4"/></svg>Mực nước</div>
+        <div id="val-water" class="big-val">--</div>
+        <div id="sub-water" class="meta">Đang chờ tín hiệu</div>
       </div>
 
       <!-- 2. Độ ẩm đất -->
       <div id="card-soil" class="card">
-        <div class="card-header"><span>Độ ẩm đất (Analog)</span><span>🌱</span></div>
+        <div class="card-header"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M4 20Q6 14 15 9M7 16Q3 5 20 3q1 18-13 13"/></svg>Độ ẩm đất</div>
         <div id="val-soil" class="big-val">-- %</div>
         <div class="bar-bg"><div id="bar-soil" class="bar-fill" style="background: var(--safe);"></div></div>
         <div id="sub-soil" class="meta">Đang chờ dữ liệu cảm biến...</div>
@@ -812,32 +525,91 @@
 
       <!-- 3. Rung chấn LSM6DS3 -->
       <div id="card-accel" class="card">
-        <div class="card-header"><span>Rung chấn (LSM6DS3)</span><span>📳</span></div>
-        <div id="val-accel" class="big-val">0.00 m/s²</div>
-        <div id="sub-accel" class="meta">Lọc nhiễu: Đang đo tĩnh</div>
+        <div class="card-header"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M2 12h4l3-9 5 18 3-12 2 3h3"/></svg>Rung chấn</div>
+        <div id="val-accel" class="big-val">-- m/s²</div>
+        <div id="sub-accel" class="meta">Đang chờ tín hiệu</div>
       </div>
 
       <!-- 4. Siêu âm HC-SR04 + Servo SG90 -->
       <div id="card-dist" class="card">
-        <div class="card-header"><span>Vật cản (HC-SR04 + SG90)</span><span>📡</span></div>
+        <div class="card-header"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M2 5v14M22 5v14M6 12h12M9 9l-3 3 3 3M15 9l3 3-3 3"/></svg>Khoảng cách vật cản</div>
         <div id="val-dist" class="big-val">-- cm</div>
-        <div id="sub-dist" class="meta">Trạng thái: <b id="val-mode">MANUAL</b> • <span id="val-moving">Đang dừng</span></div>
+        <div id="sub-dist" class="meta"><b id="val-mode">--</b> · <span id="val-moving">Đang chờ tín hiệu</span></div>
       </div>
     </section>
 
-    <!-- ĐIỀU KHIỂN ROBOT + CAMERA ESP32-CAM & AI (CHỈ ADMIN) -->
-    <section id="admin-control-section" class="grid-2 admin-only">
-      <!-- Bảng điều khiển 2 chiều -->
+    <!-- BIỂU ĐỒ THỜI GIAN THỰC + BẢN ĐỒ SẠT LỞ LEAFLET -->
+    <section class="grid-2 analytics-grid">
       <div class="card">
         <div class="card-header">
-          <span>Điều khiển Robot từ xa (Arduino UNO + L298N)</span>
+          <span><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 3v18h18M6 15l5-6 4 3 6-8"/></svg>Diễn biến cảm biến</span>
+          <small>20 mẫu gần nhất</small>
+        </div>
+        <div class="chart-box">
+          <canvas id="sensorChart" aria-label="Độ ẩm và rung chấn"></canvas><span id="chart-wait" class="meta">Đang chờ dữ liệu cảm biến</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15M15 6v15"/></svg>Bản đồ cảnh báo và sơ tán</span>
+        </div>
+        <div class="map-toolbar">
+          <select id="select-safe-point" aria-label="Chọn điểm an toàn sơ tán">
+            <option value="auto">🎯 Tự động tìm điểm an toàn gần bạn nhất (≤ 5 km)</option>
+            <optgroup label="🛡️ Khu vực trạm Quảng Uyên">
+              <option value="thpt_quang_uyen">🏫 Trường THPT Quảng Uyên</option>
+              <option value="trung_tam_quang_uyen">🏛️ Trung tâm Thị trấn Quảng Uyên (UBND)</option>
+              <option value="bv_quang_hoa">🏥 Bệnh viện Đa khoa huyện Quảng Hòa</option>
+            </optgroup>
+          </select>
+          <button id="btn-locate-me" type="button" title="Định vị và quét các điểm an toàn quanh vị trí hiện tại của bạn">📍 Vị trí &amp; gợi ý gần tôi</button>
+        </div>
+        <div id="map"><span class="meta">Đang tải bản đồ…</span></div>
+        <div id="map-route-info" class="map-info">
+          Trạm / Robot (Quảng Uyên): 22.6896, 106.4444 • Tự động gợi ý điểm an toàn gần vị trí của bạn (≤ 5 km)
+        </div>
+        <div id="map-gps-status" class="map-gps-status">GPS người dùng: Đang chờ cấp quyền định vị...</div>
+        <div class="map-legend">
+          <span>🤖 Trạm / Robot</span>
+          <span>📍 Vị trí của bạn</span>
+          <span>🟢 Điểm an toàn gần bạn (tự động gợi ý)</span>
+          <span>🏫/🏛️/🏥 Điểm an toàn (Quảng Uyên)</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid-2 cockpit-grid">
+      <!-- Bảng điều khiển 2 chiều (CHỈ ADMIN) -->
+      <div class="card admin-only" id="admin-control-section">
+        <div class="card-header">
+          <span>Điều khiển robot từ xa</span>
           <span>🎮</span>
         </div>
         <div class="dpad-wrapper">
+          <button id="btn-emergency-stop" class="btn-danger btn-estop admin-only" title="Dừng khẩn cấp: dừng kịch bản, tắt tuần tra và gửi ngay lệnh S">🛑 DỪNG KHẨN CẤP (S)</button>
+
+          <div class="ctrl-telemetry-grid">
+            <div class="ctrl-stat">
+              <small>Lệnh gần nhất</small>
+              <div class="ctrl-stat-val"><b id="last-cmd-label">S</b> • <span id="last-cmd-seq">#--</span> • <span id="last-cmd-time">--:--:--</span></div>
+            </div>
+            <div class="ctrl-stat">
+              <small>Trạng thái ESP32 / UNO</small>
+              <div class="ctrl-stat-val" id="ctrl-uart-status">Chờ kết nối ESP32</div>
+            </div>
+            <div class="ctrl-stat">
+              <small>Chế độ hiện tại</small>
+              <div class="ctrl-stat-val"><b id="ctrl-mode-badge">DỪNG</b></div>
+            </div>
+          </div>
+
+          <div id="cmd-feedback-status" class="cmd-feedback">Sẵn sàng gửi lệnh điều khiển.</div>
+
           <div class="mode-switch">
-            <button id="btn-mode-manual" class="btn-primary">🕹️ Thủ công (MANUAL)</button>
-            <button id="btn-mode-auto">🤖 Tự hành (AUTO)</button>
-            <button id="btn-mute-buzzer" title="Bật/Tắt còi trên robot">🔇 Còi</button>
+            <button id="btn-mode-manual" class="btn-primary">🕹️ Thủ công (M)</button>
+            <button id="btn-mode-auto">🤖 Tự hành (A)</button>
+            <button id="btn-mute-buzzer" title="Bật/Tắt còi trên robot">🔇 Còi (T)</button>
           </div>
 
           <div class="dpad">
@@ -845,7 +617,7 @@
             <button data-cmd="F" title="Tiến (Phím W / ↑)">▲</button>
             <div></div>
             <button data-cmd="L" title="Rẽ trái (Phím A / ←)">◀</button>
-            <button data-cmd="S" class="stop-btn" title="Dừng (Phím Space)">STOP</button>
+            <button data-cmd="S" class="stop-btn" title="Dừng (Phím cách)">DỪNG</button>
             <button data-cmd="R" title="Rẽ phải (Phím D / →)">▶</button>
             <div></div>
             <button data-cmd="B" title="Lùi (Phím S / ↓)">▼</button>
@@ -853,16 +625,14 @@
           </div>
 
           <div class="meta">
-            Mẹo: Dùng phím <b>W / A / S / D</b> (hoặc mũi tên) để lái nhanh; nhấn <b>Space</b> để dừng.
-            Lệnh gần nhất: <b id="last-cmd-label">S</b>
+            Mẹo: Nhấn giữ nút D-pad hoặc phím <b>W / A / S / D</b> (hoặc mũi tên) để chạy, nhả tay tự dừng; nhấn <b>Space</b> để dừng ngay.
           </div>
 
           <div class="auto-control-panel admin-only">
             <div class="auto-patrol-row">
               <button id="btn-auto-patrol" class="btn-primary admin-only" title="Bật/Tắt chế độ tự động tuần tra né vật cản (lệnh A / S)">🚁 Tự động tuần tra</button>
-              <button id="btn-emergency-stop" class="btn-danger admin-only" title="Dừng khẩn cấp: dừng kịch bản, tắt tuần tra và gửi ngay lệnh S">🛑 Dừng khẩn cấp</button>
             </div>
-            <div id="auto-patrol-status" class="auto-status-pill">Chế độ điều khiển: MANUAL / DỪNG</div>
+            <div id="auto-patrol-status" class="auto-status-pill">Chế độ điều khiển: DỪNG</div>
 
             <div class="meta" style="text-align:left;">
               📜 <b>Kịch bản tự động</b> (<code>lệnh:giây</code> — hỗ trợ <code>F, B, L, R, S, A, M, Z, X, T</code>):
@@ -877,75 +647,56 @@
         </div>
       </div>
 
-      <!-- ESP32-CAM Stream & AI Kép: Người (COCO-SSD) + Sạt lở / Ngập (Teachable Machine) -->
-      <div class="card">
-        <div class="card-header">
-          <span>Giám sát ESP32-CAM &amp; AI Kép (Người + Sạt lở / Ngập)</span>
-          <span>📷</span>
-        </div>
+      <!-- Camera công khai gọn (Khách chỉ xem luồng trạm; Admin mới có Webcam & AI kép) -->
+      <div class="card camera">
+        <div class="card-header"><span>📷 Camera giám sát sạt lở / ngập lụt</span></div>
         <div class="cam-controls">
-          <input id="input-cam-url" type="text" placeholder="URL Stream ESP32-CAM (vd: http://192.168.1.50:81/stream)" />
-          <button id="btn-connect-cam" class="btn-primary">Kết nối CAM</button>
-          <button id="btn-use-webcam" title="Dùng webcam máy tính để demo AI khi chưa bật ESP32-CAM">Webcam</button>
-        </div>
-        <div id="cam-mixed-content-note" class="cam-note">
-          ⚠️ <b>Lưu ý HTTPS/APK:</b> Nếu mở bằng HTTPS/APK mà camera LAN không hiện, hãy dùng <b>Webcam</b> hoặc mở bản local <code>http://127.0.0.1:5500</code> khi demo camera LAN.
-        </div>
-        <div class="cam-controls">
-          <button id="btn-load-ai" class="btn-success" style="flex:1;">🧠 Bật AI Người (COCO-SSD)</button>
-          <label class="ai-mode-toggle" title="Bật để chạy cùng lúc cả AI Người và AI Sạt lở">
-            <input id="chk-ai-parallel" type="checkbox" />
-            <span>Chạy song song 2 AI</span>
-          </label>
-        </div>
-        <div class="cam-controls">
-          <input id="input-tm-url" type="text" placeholder="Dán link model Teachable Machine (https://teachablemachine.withgoogle.com/models/.../)" />
-          <button id="btn-load-tm-ai" class="btn-primary">🧠 Bật AI Sạt lở</button>
-        </div>
-        <div style="margin-bottom:8px;">
-          <span id="ai-model-status" class="meta">Chế độ kép: COCO-SSD (Người) &amp; Teachable Machine (an_toan / sat_lo / ngap_nuoc)</span>
+          <button id="btn-camera-on" class="btn-primary">▶ Bật Camera</button>
+          <button id="btn-camera-off" disabled>⏹ Tắt Camera</button>
+          <span id="camera-status" class="meta" role="status">Đã tắt</span>
         </div>
         <div class="cam-viewport">
-          <span id="cam-placeholder">Nhập địa chỉ ESP32-CAM hoặc bấm "Webcam" để quan sát trực tiếp</span>
-          <img id="esp32-stream-img" crossorigin="anonymous" alt="ESP32-CAM Live Stream" />
+          <span id="cam-placeholder"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 6h12v12H3zM15 10l6-4v12l-6-4M2 2l20 20"/></svg>Camera đang tắt</span>
+          <img id="esp32-stream-img" crossorigin="anonymous" alt="Hình ảnh trực tiếp từ trạm" />
           <video id="local-webcam" autoplay playsinline muted></video>
-          <canvas id="ai-bbox-canvas" class="ai-bbox-canvas"></canvas>
-          <div id="ai-overlay" class="ai-badge-overlay">AI: Sẵn sàng (Không có người)</div>
-          <div id="person-alert-badge" class="person-badge-overlay" style="display:none;">🚨 Phát hiện người lạ xâm nhập!</div>
+          <canvas id="ai-bbox-canvas" class="admin-only ai-bbox-canvas"></canvas>
+          <div id="ai-overlay" class="admin-only ai-badge-overlay">AI đang tắt</div>
+          <div id="person-alert-badge" class="admin-only person-badge-overlay" style="display:none;">🚨 Phát hiện người lạ xâm nhập!</div>
+        </div>
+
+        <div class="cam-note" id="cam-mixed-content-note">
+          Trên trang HTTPS, trình duyệt chặn luồng HTTP nội bộ (<code>http://192.168…</code>). Người dân xem luồng khi trạm phát HTTPS hoặc khi mở bản nội bộ.
+        </div>
+        <div class="admin-only ai-panel">
+          <div class="cam-controls">
+            <input id="input-cam-url" type="url" aria-label="Địa chỉ camera" placeholder="Địa chỉ luồng MJPEG của ESP32-CAM" />
+            <button id="btn-connect-cam">Kết nối camera</button>
+            <button id="btn-use-webcam">Dùng webcam (Quản trị)</button>
+          </div>
+          <div class="cam-controls">
+            <button id="btn-load-ai" class="btn-success" style="flex:1;">🧠 Bật AI Người (COCO-SSD)</button>
+            <label class="ai-mode-toggle" title="Bật để chạy cùng lúc cả AI Người và AI Sạt lở">
+              <input id="chk-ai-parallel" type="checkbox" />
+              <span>Chạy song song 2 AI</span>
+            </label>
+          </div>
+          <div class="cam-controls">
+            <input id="input-tm-url" type="text" placeholder="Đường dẫn mô hình Teachable Machine (https://teachablemachine.withgoogle.com/models/.../)" />
+            <button id="btn-load-tm-ai" class="btn-primary">🧠 Bật AI Sạt lở</button>
+          </div>
+          <div style="margin-bottom:4px;">
+            <span id="ai-model-status" class="meta">Chế độ kép: COCO-SSD (Người) &amp; Teachable Machine (an toàn, sạt lở, ngập nước)</span>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- BIỂU ĐỒ THỜI GIAN THỰC + BẢN ĐỒ SẠT LỞ LEAFLET -->
-    <section class="grid-2 analytics-grid">
-      <div class="card">
+    <!-- Lịch sử sự kiện -->
+    <section class="history-section">
+      <div class="card history">
         <div class="card-header">
-          <span>Biểu đồ thời gian thực (Độ ẩm đất % &amp; Rung chấn m/s²)</span>
-          <span>📈</span>
-        </div>
-        <div class="chart-box">
-          <canvas id="sensorChart"></canvas>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <span>Bản đồ Cảnh báo Sạt lở &amp; Sơ tán (Leaflet + OSRM)</span>
-          <span>🗺️</span>
-        </div>
-        <div id="map"></div>
-        <div id="map-route-info" class="map-info">
-          Trạm quan trắc: 22.666, 106.200 • Điểm an toàn (Trường học): 22.670, 106.210
-        </div>
-      </div>
-    </section>
-
-    <!-- LỊCH SỬ CẢNH BÁO -->
-    <section style="margin-top: 16px;">
-      <div class="card">
-        <div class="card-header">
-          <span>Lịch sử sự kiện &amp; Số liệu đo (Tối đa 100 bản ghi)</span>
-          <button id="btn-clear-log" class="admin-only" style="display:none; padding:4px 10px; font-size:11.5px; min-height:30px;">Xóa bảng</button>
+          <span><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v6l3 2"/></svg>Lịch sử sự kiện</span>
+          <button id="btn-clear-log" class="admin-only">Xóa lịch sử</button>
         </div>
         <div class="table-wrap">
           <table>
@@ -960,27 +711,29 @@
             </thead>
             <tbody id="log-tbody"></tbody>
           </table>
+          <div id="empty-history" class="meta">Chưa nhận được bản ghi nào.</div>
         </div>
       </div>
     </section>
   </div>
 
   <!-- NÚT SOS KHẨN CẤP -->
-  <button id="btn-sos" class="sos-fab">🆘 SOS KHẨN CẤP</button>
+  <button id="btn-sos" class="sos-fab"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M5 17v-7a7 7 0 0 1 14 0v7M3 17h18v4H3zM9 10q0-3 3-3"/></svg>SOS KHẨN CẤP</button>
 
   <!-- POPUP GỌI KHẨN CẤP & ĐƯỜNG SƠ TÁN -->
   <div id="sos-modal" class="modal-backdrop">
     <div class="modal-box">
       <div class="modal-header">
-        <h2>🚨 ĐÃ GỬI TÍN HIỆU SOS KHẨN CẤP</h2>
+        <h2 id="sos-state" role="status">SOS khẩn cấp</h2>
         <button id="btn-close-sos">✖ Đóng</button>
       </div>
       <div id="sos-coords" style="font-size:13.5px; color:#fca5a5; margin-bottom:8px;">
         Đang lấy tọa độ GPS...
       </div>
       <div id="sos-route-summary" style="font-size:13px; color:var(--muted);">
-        Đang tính tuyến đường sơ tán tới Trường học (22.670, 106.210)...
+        Đang tìm điểm an toàn gần vị trí của bạn...
       </div>
+      <div id="sos-nearby-list" class="nearby-list" style="display:none;"></div>
       <div class="sos-call-grid">
         <a href="tel:114" class="sos-call-btn">
           <span>📞 GỌI CỨU HỘ 114</span>
@@ -991,7 +744,8 @@
           <small>Hỗ trợ y tế khẩn cấp</small>
         </a>
       </div>
-      <div style="display:flex; justify-content:flex-end; gap:8px;">
+      <div style="display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px;">
+        <a id="btn-gmaps-nearby" class="gmaps-fallback-btn" href="#" target="_blank" rel="noopener noreferrer" style="display:none;">🔎 Tìm điểm an toàn quanh tôi (Google Maps)</a>
         <button id="btn-focus-route" class="btn-primary">🗺️ Xem tuyến đường trên bản đồ</button>
       </div>
     </div>
@@ -1001,7 +755,7 @@
   <div id="sos-list-modal" class="modal-backdrop admin-only">
     <div class="modal-box wide">
       <div class="modal-header">
-        <h2>📋 Danh sách Tín hiệu SOS (Admin)</h2>
+        <h2>📋 Danh sách Tín hiệu SOS (Quản trị)</h2>
         <button id="btn-close-sos-list">✖ Đóng</button>
       </div>
       <div class="table-wrap" style="max-height:360px;">
@@ -1010,7 +764,7 @@
             <tr>
               <th>Thời gian</th>
               <th>Người gửi</th>
-              <th>Tọa độ (Lat, Lng)</th>
+              <th>Tọa độ</th>
               <th>Thao tác</th>
             </tr>
           </thead>
@@ -1020,28 +774,28 @@
     </div>
   </div>
 
-  <!-- MÀN HÌNH ĐĂNG NHẬP PHÂN QUYỀN -->
-  <div id="auth-overlay">
+  <!-- MÀN HÌNH ĐĂNG NHẬP QUẢN TRỊ -->
+  <dialog id="auth-overlay" aria-label="Đăng nhập Quản trị">
     <div class="auth-card">
-      <h2>🔐 Đăng nhập ROBOT PWA-LINK</h2>
-      <p>Đăng nhập bằng Firebase Auth (Email/Password) để giám sát và gửi SOS.</p>
+      <h2>🔐 Đăng nhập Quản trị</h2>
+      <p>Dùng tài khoản quản trị của trạm để điều khiển robot.</p>
       <form id="auth-form">
         <div class="auth-field">
           <label for="auth-email">Email</label>
-          <input id="auth-email" type="email" required placeholder="admin@pwalink.com hoặc user@pwalink.com" />
+          <input id="auth-email" type="email" required autocomplete="username" value="admin@pwalink.com" readonly />
         </div>
         <div class="auth-field">
           <label for="auth-password">Mật khẩu</label>
-          <input id="auth-password" type="password" required minlength="6" placeholder="Tối thiểu 6 ký tự" />
+          <input id="auth-password" type="password" autocomplete="current-password" autofocus required minlength="6" placeholder="Tối thiểu 6 ký tự" />
         </div>
         <div class="auth-actions">
           <button id="btn-login" type="submit" class="btn-primary">Đăng nhập</button>
-          <button id="btn-register" type="button">Đăng ký mới</button>
+          <button id="btn-close-auth" type="button">Quay lại</button>
         </div>
-        <div id="auth-error" class="auth-error"></div>
+        <div role="alert" id="auth-error" class="auth-error"></div>
       </form>
     </div>
-  </div>
+  </dialog>
 
   <script type="module" src="firebase.js"></script>
   <script>
