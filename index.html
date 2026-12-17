@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0ea5e9" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png" />
+  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png" />
+  <title>ROBOT PWA-LINK | Giám sát Sạt lở &amp; Ngập lụt Cao Bằng</title>
+
+  <!-- Chart.js cho biểu đồ cảm biến thời gian thực -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <!-- TensorFlow.js, COCO-SSD (Người) & Teachable Machine (Sạt lở/Ngập) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8.5/dist/teachablemachine-image.min.js"></script>
+  <!-- Leaflet.js cho bản đồ giám sát sạt lở & chỉ đường sơ tán -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #151e32;
+      --surface-2: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --safe: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+
+    * { box-sizing: border-box; }
+    body:not(.role-admin) .admin-only {
+      display: none !important;
+    }
+
+    body {
+      position: relative;
+      margin: 0;
+      padding: 18px 18px 90px;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background:
+        radial-gradient(circle at 12% 8%, rgba(14, 165, 233, 0.16) 0%, transparent 38%),
+        radial-gradient(circle at 88% 14%, rgba(34, 197, 94, 0.10) 0%, transparent 34%),
+        radial-gradient(circle at 50% 95%, rgba(99, 102, 241, 0.12) 0%, transparent 45%),
+        #060b16;
+      background-attachment: fixed;
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    body::before {
+      content: "";
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      width: min(420px, 66vw);
+      height: min(420px, 66vw);
+      transform: translate(-50%, -50%);
+      background: url('logo_truong.png') center / contain no-repeat;
+      border-radius: 28px;
+      opacity: 0.06;
+      filter: grayscale(15%);
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .container { position: relative; z-index: 1; max-width: 1340px; margin: 0 auto; }
+
+    /* Header */
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 18px;
+      margin-bottom: 14px;
+      border-radius: 16px;
+      background: rgba(15, 23, 42, 0.72);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .brand-logo {
+      width: 52px;
+      height: 52px;
+      flex: 0 0 auto;
+      object-fit: contain;
+      background: #ffffff;
+      padding: 4px;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    }
+    .brand-text {
+      min-width: 0;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 21px;
+      color: var(--accent);
+      letter-spacing: 0.3px;
+    }
+    .brand .sub {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .pill {
+      padding: 7px 13px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      backdrop-filter: blur(8px);
+    }
+    .pill-online { background: rgba(34,197,94,0.18); color: #4ade80; border: 1px solid rgba(34,197,94,0.65); box-shadow: 0 0 12px rgba(34,197,94,0.18); }
+    .pill-demo   { background: rgba(245,158,11,0.18); color: #fbbf24; border: 1px solid rgba(245,158,11,0.65); }
+    .pill-offline{ background: rgba(239,68,68,0.18); color: #f87171; border: 1px solid rgba(239,68,68,0.65); }
+
+    /* Role Banner */
+    .role-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 16px;
+      margin-bottom: 16px;
+      border-radius: 12px;
+      font-size: 13.5px;
+      font-weight: 700;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+    .role-banner-user {
+      background: linear-gradient(90deg, rgba(14, 165, 233, 0.16), rgba(30, 41, 59, 0.72));
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #bae6fd;
+      box-shadow: 0 6px 20px rgba(14, 165, 233, 0.12);
+    }
+    .role-banner-admin {
+      background: linear-gradient(90deg, rgba(245, 158, 11, 0.16), rgba(30, 41, 59, 0.72));
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      color: #fde68a;
+      box-shadow: 0 6px 20px rgba(245, 158, 11, 0.12);
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(30, 41, 59, 0.88);
+      color: var(--text);
+      padding: 8px 14px;
+      min-height: 38px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 13px;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.16s ease;
+    }
+    button:hover { border-color: var(--accent); background: #26354d; }
+    button:active { transform: scale(0.97); }
+    .btn-primary { background: linear-gradient(135deg, #0284c7, #0369a1); border-color: #38bdf8; color: #fff; }
+    .btn-primary:hover { background: linear-gradient(135deg, #0ea5e9, #0284c7); }
+    .btn-danger  { background: linear-gradient(135deg, #dc2626, #b91c1c); border-color: #f87171; color: #fff; }
+    .btn-danger:hover { background: linear-gradient(135deg, #ef4444, #dc2626); }
+    .btn-success { background: linear-gradient(135deg, #16a34a, #15803d); border-color: #4ade80; color: #fff; }
+    .btn-success:hover { background: linear-gradient(135deg, #22c55e, #16a34a); }
+
+    /* Popup Banner */
+    .popup-banner {
+      position: fixed;
+      top: -100px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(220, 38, 38, 0.96);
+      backdrop-filter: blur(10px);
+      border: 1px solid #fca5a5;
+      color: #fff;
+      padding: 13px 24px;
+      border-radius: 12px;
+      font-weight: 700;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+      z-index: 2500;
+      transition: top 0.35s ease;
+      max-width: 92vw;
+      text-align: center;
+    }
+    .popup-banner.show { top: 18px; }
+
+    /* Sensor Grid */
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .card {
+      background: linear-gradient(165deg, rgba(23, 34, 58, 0.82), rgba(12, 19, 36, 0.88));
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 18px;
+      padding: 18px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      transition: transform 0.2s ease, border-color 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
+    }
+    .card:hover {
+      border-color: rgba(56,189,248,0.45);
+      box-shadow: 0 14px 36px rgba(2,132,199,0.18), inset 0 1px 0 rgba(255,255,255,0.1);
+    }
+    .card-safe {
+      border-color: rgba(34, 197, 94, 0.45);
+      box-shadow: 0 10px 28px rgba(0,0,0,0.36), 0 0 20px rgba(34, 197, 94, 0.14), inset 0 1px 0 rgba(74, 222, 128, 0.18);
+    }
+    .card-warn {
+      border-color: rgba(245, 158, 11, 0.65);
+      background: linear-gradient(165deg, rgba(48, 35, 15, 0.84), rgba(20, 17, 13, 0.90));
+      box-shadow: 0 10px 28px rgba(0,0,0,0.38), 0 0 22px rgba(245, 158, 11, 0.22), inset 0 1px 0 rgba(251, 191, 36, 0.22);
+    }
+    .person-badge-overlay {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(220, 38, 38, 0.92);
+      border: 1px solid #fecaca;
+      color: #fff;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 800;
+      box-shadow: 0 0 16px rgba(239,68,68,0.75);
+      animation: sosPulse 1.2s infinite;
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      font-size: 14px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .big-val {
+      font-size: 26px;
+      font-weight: 800;
+      margin: 4px 0;
+    }
+    .meta { font-size: 12px; color: var(--muted); }
+
+    .bar-bg {
+      height: 10px;
+      background: #334155;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 8px 0;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      transition: width 0.35s ease, background 0.35s ease;
+    }
+
+    @keyframes pulseDanger {
+      0%   { box-shadow: 0 0 0 0 rgba(239,68,68,0.65); border-color: var(--danger); }
+      50%  { box-shadow: 0 0 18px 4px rgba(239,68,68,0.85); background: #2c1215; }
+      100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.65); border-color: var(--danger); }
+    }
+    .card-danger { animation: pulseDanger 1.4s infinite; }
+
+    /* Remote Control Pad */
+    .dpad-wrapper {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .mode-switch {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      width: 100%;
+      justify-content: center;
+    }
+    .mode-switch button { flex: 1 1 auto; }
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 76px);
+      grid-template-rows: repeat(3, 62px);
+      gap: 8px;
+      user-select: none;
+    }
+    .dpad button {
+      font-size: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 12px;
+      background: #1e293b;
+      touch-action: manipulation;
+    }
+    .dpad button.active-cmd {
+      background: #0284c7;
+      border-color: #38bdf8;
+    }
+    .dpad .stop-btn {
+      background: #991b1b;
+      border-color: #ef4444;
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    /* Camera & AI Box */
+    .cam-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .cam-controls input {
+      flex: 1 1 200px;
+      min-width: 180px;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: var(--text);
+      padding: 9px 12px;
+      min-height: 38px;
+      border-radius: 10px;
+      font-size: 13px;
+    }
+    .cam-note {
+      font-size: 12px;
+      line-height: 1.4;
+      color: #fde68a;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 10px;
+      padding: 8px 11px;
+      margin-bottom: 10px;
+    }
+    .cam-note.https-warn {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+    }
+    .ai-mode-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      color: var(--text);
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 10px;
+      padding: 7px 11px;
+      min-height: 38px;
+      cursor: pointer;
+      white-space: nowrap;
+      user-select: none;
+    }
+    .ai-mode-toggle input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      min-width: 16px;
+      margin: 0;
+      accent-color: #22c55e;
+      cursor: pointer;
+    }
+    .cam-viewport {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #020617;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .cam-viewport img, .cam-viewport video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: none;
+    }
+    .ai-bbox-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .ai-badge-overlay {
+      position: absolute;
+      bottom: 10px;
+      left: 10px;
+      background: rgba(15,23,42,0.85);
+      border: 1px solid var(--accent);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    /* Chart */
+    .chart-box { height: 240px; }
+
+    /* Table */
+    .table-wrap { max-height: 260px; overflow-y: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      padding: 9px 10px;
+      border-bottom: 1px solid #263244;
+      text-align: left;
+    }
+    th { color: var(--accent); position: sticky; top: 0; background: var(--surface); }
+    .tag {
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-weight: 700;
+      font-size: 11.5px;
+    }
+    .tag-danger { background: rgba(239,68,68,0.2); color: #f87171; }
+    .tag-warn   { background: rgba(245,158,11,0.2); color: #fbbf24; }
+    .tag-safe   { background: rgba(34,197,94,0.2); color: #4ade80; }
+
+    /* Leaflet Map */
+    #map {
+      height: 280px;
+      width: 100%;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      z-index: 1;
+    }
+    .map-info {
+      margin-top: 8px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    /* Floating SOS Button */
+    .sos-fab {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      z-index: 1500;
+      background: linear-gradient(135deg, #dc2626, #991b1b);
+      color: #fff;
+      border: 2px solid #fca5a5;
+      border-radius: 999px;
+      padding: 14px 22px;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75);
+      animation: sosPulse 1.3s infinite;
+    }
+    .sos-fab:hover {
+      background: linear-gradient(135deg, #ef4444, #b91c1c);
+      border-color: #fecaca;
+    }
+    @keyframes sosPulse {
+      0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75); transform: scale(1); }
+      50% { box-shadow: 0 0 0 14px rgba(239, 68, 68, 0); transform: scale(1.04); }
+      100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); transform: scale(1); }
+    }
+
+    /* Modal & Auth Overlay */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.82);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 2000;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      width: 100%;
+      max-width: 520px;
+      padding: 22px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+    .modal-box.wide { max-width: 720px; }
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .modal-header h2 {
+      margin: 0;
+      font-size: 18px;
+    }
+    .sos-call-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin: 14px 0;
+    }
+    .sos-call-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      padding: 14px 12px;
+      border-radius: 12px;
+      text-decoration: none;
+      color: #fff;
+      font-weight: 700;
+      background: #dc2626;
+      border: 1px solid #f87171;
+      text-align: center;
+    }
+    .sos-call-btn.medical {
+      background: #0284c7;
+      border-color: #38bdf8;
+    }
+    .sos-call-btn small { font-weight: 500; opacity: 0.9; font-size: 12px; }
+
+    #auth-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(11, 17, 32, 0.94);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 3000;
+    }
+    #auth-overlay.hidden { display: none; }
+    .auth-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      width: 100%;
+      max-width: 400px;
+      padding: 24px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    }
+    .auth-card h2 {
+      margin: 0 0 6px;
+      font-size: 20px;
+    }
+    .auth-card p {
+      margin: 0 0 18px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .auth-field {
+      margin-bottom: 12px;
+    }
+    .auth-field label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 5px;
+    }
+    .auth-field input {
+      width: 100%;
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 14px;
+    }
+    .auth-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .auth-actions button {
+      flex: 1;
+      padding: 10px 12px;
+    }
+    .auth-error {
+      margin-top: 10px;
+      font-size: 12.5px;
+      color: #f87171;
+      min-height: 18px;
+    }
+
+    /* Giao diện User phóng rộng Biểu đồ & Bản đồ tự nhiên */
+    body.role-user .analytics-grid {
+      grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+      gap: 18px;
+    }
+    body.role-user .chart-box {
+      height: 340px;
+    }
+    body.role-user #map {
+      height: 350px;
+    }
+
+    /* Tối ưu Tablet (iPad khi đi thi KHKT) & Mobile */
+    @media (max-width: 1024px) {
+      .grid-4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .grid-2, body.role-user .analytics-grid {
+        grid-template-columns: 1fr;
+      }
+      button {
+        min-height: 44px;
+        padding: 10px 14px;
+        font-size: 13.5px;
+      }
+    }
+
+    @media (max-width: 640px) {
+      body {
+        padding: 12px 12px 86px;
+      }
+      header {
+        padding: 12px 14px;
+      }
+      .brand {
+        gap: 10px;
+      }
+      .brand-logo {
+        width: 44px;
+        height: 44px;
+        border-radius: 10px;
+      }
+      .brand h1 {
+        font-size: 18px;
+      }
+      .grid-4 {
+        grid-template-columns: 1fr;
+      }
+      .dpad {
+        grid-template-columns: repeat(3, 72px);
+        grid-template-rows: repeat(3, 58px);
+      }
+      .sos-call-grid {
+        grid-template-columns: 1fr;
+      }
+      .sos-fab {
+        bottom: 14px;
+        right: 14px;
+        padding: 13px 18px;
+        font-size: 14px;
+      }
+      .table-wrap {
+        overflow-x: auto;
+      }
+      body.role-user .chart-box,
+      body.role-user #map {
+        height: 280px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="popup-alert" class="popup-banner">⚠️ CẢNH BÁO KHẨN CẤP!</div>
+
+  <div class="container">
+    <header>
+      <div class="brand">
+        <img src="logo_truong.png" alt="Huy hiệu Trường THPT Quảng Uyên" class="brand-logo" />
+        <div class="brand-text">
+          <h1>🤖 ROBOT PWA-LINK — AIoT Monitoring Dashboard</h1>
+          <div class="sub">
+            Hệ thống cảnh báo sạt lở &amp; ngập lụt vùng cao (THPT Quảng Uyên – Cao Bằng) •
+            <span id="live-clock">--:--:--</span>
+          </div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="conn-badge" class="pill pill-demo">Chế độ: Đang kết nối...</span>
+        <span id="esp-status-badge" class="pill pill-offline">🔴 Robot/ESP32: ĐANG TẮT</span>
+        <span id="user-email-badge" class="pill" style="display:none; background:rgba(56,189,248,0.14); color:#38bdf8;"></span>
+        <button id="btn-view-sos" class="btn-danger admin-only" style="display:none;">🚨 Xem danh sách SOS</button>
+        <button id="btn-trigger-landslide" class="btn-danger admin-only" style="display:none;" title="Giả lập cảnh báo sạt lở khẩn cấp để kiểm tra còi, giọng nói và bản đồ">⚠️ KÍCH HOẠT CẢNH BÁO SẠT LỞ</button>
+        <button id="btn-toggle-voice" class="btn-success" title="Bật/Tắt đọc cảnh báo tiếng Việt">🔊 Giọng nói: BẬT</button>
+        <button id="btn-test-voice" class="admin-only" style="display:none;" title="Kiểm tra loa và kích hoạt Web Speech API">🎙️ Thử giọng</button>
+        <button id="btn-toggle-demo" class="admin-only" style="display:none;" title="Chuyển giữa Firebase thật và dữ liệu mô phỏng demo">⚡ Bật Mô phỏng</button>
+        <button id="btn-export-csv" class="btn-primary admin-only" style="display:none;">📥 Xuất CSV Thực nghiệm</button>
+        <button id="btn-logout" style="display:none;">🚪 Đăng xuất</button>
+      </div>
+    </header>
+
+    <div id="role-banner" class="role-banner" style="display:none;"></div>
+
+    <!-- 4 CẢM BIẾN THỰC TẾ (Arduino UNO + ESP32-S3) -->
+    <section class="grid-4">
+      <!-- 1. Mực nước XKC-Y25-V -->
+      <div id="card-water" class="card">
+        <div class="card-header"><span>Mực nước (XKC-Y25-V)</span><span>💧</span></div>
+        <div id="val-water" class="big-val" style="color: var(--safe);">AN TOÀN</div>
+        <div id="sub-water" class="meta">Chưa chạm mốc ngập nguy hiểm</div>
+      </div>
+
+      <!-- 2. Độ ẩm đất -->
+      <div id="card-soil" class="card">
+        <div class="card-header"><span>Độ ẩm đất (Analog)</span><span>🌱</span></div>
+        <div id="val-soil" class="big-val">-- %</div>
+        <div class="bar-bg"><div id="bar-soil" class="bar-fill" style="background: var(--safe);"></div></div>
+        <div id="sub-soil" class="meta">Đang chờ dữ liệu cảm biến...</div>
+      </div>
+
+      <!-- 3. Rung chấn LSM6DS3 -->
+      <div id="card-accel" class="card">
+        <div class="card-header"><span>Rung chấn (LSM6DS3)</span><span>📳</span></div>
+        <div id="val-accel" class="big-val">0.00 m/s²</div>
+        <div id="sub-accel" class="meta">Lọc nhiễu: Đang đo tĩnh</div>
+      </div>
+
+      <!-- 4. Siêu âm HC-SR04 + Servo SG90 -->
+      <div id="card-dist" class="card">
+        <div class="card-header"><span>Vật cản (HC-SR04 + SG90)</span><span>📡</span></div>
+        <div id="val-dist" class="big-val">-- cm</div>
+        <div id="sub-dist" class="meta">Trạng thái: <b id="val-mode">MANUAL</b> • <span id="val-moving">Đang dừng</span></div>
+      </div>
+    </section>
+
+    <!-- ĐIỀU KHIỂN ROBOT + CAMERA ESP32-CAM & AI (CHỈ ADMIN) -->
+    <section id="admin-control-section" class="grid-2 admin-only">
+      <!-- Bảng điều khiển 2 chiều -->
+      <div class="card">
+        <div class="card-header">
+          <span>Điều khiển Robot từ xa (Arduino UNO + L298N)</span>
+          <span>🎮</span>
+        </div>
+        <div class="dpad-wrapper">
+          <div class="mode-switch">
+            <button id="btn-mode-manual" class="btn-primary">🕹️ Thủ công (MANUAL)</button>
+            <button id="btn-mode-auto">🤖 Tự hành (AUTO)</button>
+            <button id="btn-mute-buzzer" title="Bật/Tắt còi trên robot">🔇 Còi</button>
+          </div>
+
+          <div class="dpad">
+            <div></div>
+            <button data-cmd="F" title="Tiến (Phím W / ↑)">▲</button>
+            <div></div>
+            <button data-cmd="L" title="Rẽ trái (Phím A / ←)">◀</button>
+            <button data-cmd="S" class="stop-btn" title="Dừng (Phím Space)">STOP</button>
+            <button data-cmd="R" title="Rẽ phải (Phím D / →)">▶</button>
+            <div></div>
+            <button data-cmd="B" title="Lùi (Phím S / ↓)">▼</button>
+            <div></div>
+          </div>
+
+          <div class="meta">
+            Mẹo: Dùng phím <b>W / A / S / D</b> (hoặc mũi tên) để lái nhanh; nhấn <b>Space</b> để dừng.
+            Lệnh gần nhất: <b id="last-cmd-label">S</b>
+          </div>
+        </div>
+      </div>
+
+      <!-- ESP32-CAM Stream & AI Kép: Người (COCO-SSD) + Sạt lở / Ngập (Teachable Machine) -->
+      <div class="card">
+        <div class="card-header">
+          <span>Giám sát ESP32-CAM &amp; AI Kép (Người + Sạt lở / Ngập)</span>
+          <span>📷</span>
+        </div>
+        <div class="cam-controls">
+          <input id="input-cam-url" type="text" placeholder="URL Stream ESP32-CAM (vd: http://192.168.1.50:81/stream)" />
+          <button id="btn-connect-cam" class="btn-primary">Kết nối CAM</button>
+          <button id="btn-use-webcam" title="Dùng webcam máy tính để demo AI khi chưa bật ESP32-CAM">Webcam</button>
+        </div>
+        <div id="cam-mixed-content-note" class="cam-note">
+          ⚠️ <b>Lưu ý HTTPS/APK:</b> Nếu mở bằng HTTPS/APK mà camera LAN không hiện, hãy dùng <b>Webcam</b> hoặc mở bản local <code>http://127.0.0.1:5500</code> khi demo camera LAN.
+        </div>
+        <div class="cam-controls">
+          <button id="btn-load-ai" class="btn-success" style="flex:1;">🧠 Bật AI Người (COCO-SSD)</button>
+          <label class="ai-mode-toggle" title="Bật để chạy cùng lúc cả AI Người và AI Sạt lở">
+            <input id="chk-ai-parallel" type="checkbox" />
+            <span>Chạy song song 2 AI</span>
+          </label>
+        </div>
+        <div class="cam-controls">
+          <input id="input-tm-url" type="text" placeholder="Dán link model Teachable Machine (https://teachablemachine.withgoogle.com/models/.../)" />
+          <button id="btn-load-tm-ai" class="btn-primary">🧠 Bật AI Sạt lở</button>
+        </div>
+        <div style="margin-bottom:8px;">
+          <span id="ai-model-status" class="meta">Chế độ kép: COCO-SSD (Người) &amp; Teachable Machine (an_toan / sat_lo / ngap_nuoc)</span>
+        </div>
+        <div class="cam-viewport">
+          <span id="cam-placeholder">Nhập địa chỉ ESP32-CAM hoặc bấm "Webcam" để quan sát trực tiếp</span>
+          <img id="esp32-stream-img" crossorigin="anonymous" alt="ESP32-CAM Live Stream" />
+          <video id="local-webcam" autoplay playsinline muted></video>
+          <canvas id="ai-bbox-canvas" class="ai-bbox-canvas"></canvas>
+          <div id="ai-overlay" class="ai-badge-overlay">AI: Sẵn sàng (Không có người)</div>
+          <div id="person-alert-badge" class="person-badge-overlay" style="display:none;">🚨 Phát hiện người lạ xâm nhập!</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- BIỂU ĐỒ THỜI GIAN THỰC + BẢN ĐỒ SẠT LỞ LEAFLET -->
+    <section class="grid-2 analytics-grid">
+      <div class="card">
+        <div class="card-header">
+          <span>Biểu đồ thời gian thực (Độ ẩm đất % &amp; Rung chấn m/s²)</span>
+          <span>📈</span>
+        </div>
+        <div class="chart-box">
+          <canvas id="sensorChart"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span>Bản đồ Cảnh báo Sạt lở &amp; Sơ tán (Leaflet + OSRM)</span>
+          <span>🗺️</span>
+        </div>
+        <div id="map"></div>
+        <div id="map-route-info" class="map-info">
+          Trạm quan trắc: 22.666, 106.200 • Điểm an toàn (Trường học): 22.670, 106.210
+        </div>
+      </div>
+    </section>
+
+    <!-- LỊCH SỬ CẢNH BÁO -->
+    <section style="margin-top: 16px;">
+      <div class="card">
+        <div class="card-header">
+          <span>Lịch sử sự kiện &amp; Số liệu đo (Tối đa 100 bản ghi)</span>
+          <button id="btn-clear-log" class="admin-only" style="display:none; padding:4px 10px; font-size:11.5px; min-height:30px;">Xóa bảng</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Thời gian</th>
+                <th>Độ ẩm</th>
+                <th>Rung (m/s²)</th>
+                <th>Nước</th>
+                <th>Mức độ</th>
+              </tr>
+            </thead>
+            <tbody id="log-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- NÚT SOS KHẨN CẤP -->
+  <button id="btn-sos" class="sos-fab">🆘 SOS KHẨN CẤP</button>
+
+  <!-- POPUP GỌI KHẨN CẤP & ĐƯỜNG SƠ TÁN -->
+  <div id="sos-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h2>🚨 ĐÃ GỬI TÍN HIỆU SOS KHẨN CẤP</h2>
+        <button id="btn-close-sos">✖ Đóng</button>
+      </div>
+      <div id="sos-coords" style="font-size:13.5px; color:#fca5a5; margin-bottom:8px;">
+        Đang lấy tọa độ GPS...
+      </div>
+      <div id="sos-route-summary" style="font-size:13px; color:var(--muted);">
+        Đang tính tuyến đường sơ tán tới Trường học (22.670, 106.210)...
+      </div>
+      <div class="sos-call-grid">
+        <a href="tel:114" class="sos-call-btn">
+          <span>📞 GỌI CỨU HỘ 114</span>
+          <small>Chữa cháy &amp; Cứu nạn sạt lở</small>
+        </a>
+        <a href="tel:115" class="sos-call-btn medical">
+          <span>🚑 GỌI CẤP CỨU 115</span>
+          <small>Hỗ trợ y tế khẩn cấp</small>
+        </a>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button id="btn-focus-route" class="btn-primary">🗺️ Xem tuyến đường trên bản đồ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL DANH SÁCH SOS (CHỈ ADMIN) -->
+  <div id="sos-list-modal" class="modal-backdrop admin-only">
+    <div class="modal-box wide">
+      <div class="modal-header">
+        <h2>📋 Danh sách Tín hiệu SOS (Admin)</h2>
+        <button id="btn-close-sos-list">✖ Đóng</button>
+      </div>
+      <div class="table-wrap" style="max-height:360px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Người gửi</th>
+              <th>Tọa độ (Lat, Lng)</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="sos-list-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- MÀN HÌNH ĐĂNG NHẬP PHÂN QUYỀN -->
+  <div id="auth-overlay">
+    <div class="auth-card">
+      <h2>🔐 Đăng nhập ROBOT PWA-LINK</h2>
+      <p>Đăng nhập bằng Firebase Auth (Email/Password) để giám sát và gửi SOS.</p>
+      <form id="auth-form">
+        <div class="auth-field">
+          <label for="auth-email">Email</label>
+          <input id="auth-email" type="email" required placeholder="admin@pwalink.com hoặc user@pwalink.com" />
+        </div>
+        <div class="auth-field">
+          <label for="auth-password">Mật khẩu</label>
+          <input id="auth-password" type="password" required minlength="6" placeholder="Tối thiểu 6 ký tự" />
+        </div>
+        <div class="auth-actions">
+          <button id="btn-login" type="submit" class="btn-primary">Đăng nhập</button>
+          <button id="btn-register" type="button">Đăng ký mới</button>
+        </div>
+        <div id="auth-error" class="auth-error"></div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="firebase.js"></script>
+  <script>
+    // Đăng ký Service Worker (chỉ chạy trên HTTPS hoặc localhost) để cài PWA/APK ổn định
+    if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+      window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+    }
+  </script>
+</body>
+</html>
