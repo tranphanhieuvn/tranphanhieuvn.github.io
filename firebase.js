@@ -1065,7 +1065,29 @@ function updateUserPositionMarker(lat, lng, accuracy = null, isLive = true) {
   }
 }
 
-function startUserLocationWatch() {
+function formatGpsFallbackMessage(reason) {
+  if (reason === "insecure") {
+    return "⚠️ Trang chưa ở chế độ HTTPS an toàn (hoặc đang bị lỗi chứng chỉ) nên trình duyệt khóa GPS. Hãy mở https://tranphanhieuvn.github.io/ hoặc localhost.";
+  }
+  if (reason === "unsupported") {
+    return "⚠️ Trình duyệt này không hỗ trợ định vị GPS — đang hiển thị vị trí mặc định gần THPT Quảng Uyên.";
+  }
+  if (reason === "denied") {
+    return "⚠️ Trình duyệt đang chặn quyền Vị trí — bấm biểu tượng bên trái thanh địa chỉ → Vị trí → Cho phép, rồi bấm lại 📍.";
+  }
+  if (reason === "timeout") {
+    return "⚠️ Quá thời gian chờ tín hiệu GPS (trong nhà/sóng yếu) — đang hiển thị vị trí mặc định gần THPT Quảng Uyên. Hãy thử bấm lại 📍 hoặc mở trên điện thoại.";
+  }
+  return "⚠️ Chưa xác định được vị trí mạng/GPS trên thiết bị này — đang hiển thị vị trí mặc định gần THPT Quảng Uyên (kiểm tra đã bật Vị trí trên máy rồi bấm lại 📍).";
+}
+
+function startUserLocationWatch(highAccuracy = true) {
+  if (!window.isSecureContext) {
+    if (els.mapGpsStatus) {
+      els.mapGpsStatus.textContent = "GPS người dùng: Cần mở qua HTTPS an toàn (https://tranphanhieuvn.github.io/) để bật định vị.";
+    }
+    return;
+  }
   if (!navigator.geolocation) {
     if (els.mapGpsStatus) {
       els.mapGpsStatus.textContent = "GPS người dùng: Thiết bị không hỗ trợ định vị trình duyệt.";
@@ -1102,13 +1124,26 @@ function startUserLocationWatch() {
       }
     },
     (err) => {
+      if (highAccuracy && (err?.code === 2 || err?.code === 3)) {
+        // Máy tính Windows / thiết bị trong nhà hay lỗi GPS độ chính xác cao -> tự hạ xuống định vị Wi-Fi/mạng
+        startUserLocationWatch(false);
+        return;
+      }
       if (els.mapGpsStatus && !lastUserPos) {
-        els.mapGpsStatus.textContent = err?.code === 1
-          ? "GPS người dùng: Chưa được cấp quyền vị trí — bấm \"📍 Vị trí & gợi ý gần tôi\" hoặc bật GPS."
-          : "GPS người dùng: Đang chờ tín hiệu vệ tinh / mạng...";
+        if (err?.code === 1) {
+          els.mapGpsStatus.textContent = "GPS người dùng: Chưa được cấp quyền vị trí — bấm biểu tượng bên trái thanh địa chỉ → Vị trí → Cho phép.";
+        } else if (err?.code === 3) {
+          els.mapGpsStatus.textContent = "GPS người dùng: Quá thời gian chờ tín hiệu — bấm \"📍 Vị trí & gợi ý gần tôi\" để thử lại.";
+        } else {
+          els.mapGpsStatus.textContent = "GPS người dùng: Thiết bị chưa lấy được vị trí mạng/GPS — kiểm tra Dịch vụ vị trí trên máy.";
+        }
       }
     },
-    { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
+    {
+      enableHighAccuracy: highAccuracy,
+      timeout: highAccuracy ? 10000 : 15000,
+      maximumAge: highAccuracy ? 10000 : 60000
+    }
   );
 }
 
@@ -1306,21 +1341,34 @@ if (els.selectSafePoint) {
 
 if (els.btnLocateMe) {
   els.btnLocateMe.addEventListener("click", async () => {
-    startUserLocationWatch();
-    const pos = await getCurrentPositionSafe();
-    updateUserPositionMarker(pos.lat, pos.lng, lastUserPos?.accuracy ?? null, !pos.fallback);
-    if (map) {
-      map.setView([pos.lat, pos.lng], 15);
-      userMarker?.openPopup();
-    }
-    if (pos.fallback) {
-      showPopup("⚠️ Trình duyệt chưa cấp quyền GPS — đang hiển thị vị trí mặc định gần THPT Quảng Uyên.");
-      return;
-    }
-    const found = await discoverNearbySafePoints(pos.lat, pos.lng, true);
-    updateUserPositionMarker(pos.lat, pos.lng, lastUserPos?.accuracy ?? null, true);
-    if (found.length > 0) {
-      showPopup(`📍 Đã gợi ý ${found.length} điểm an toàn trong bán kính 5 km quanh bạn!`);
+    if (els.btnLocateMe.disabled) return;
+    const origLabel = els.btnLocateMe.textContent;
+    els.btnLocateMe.disabled = true;
+    els.btnLocateMe.textContent = "⏳ Đang định vị...";
+    try {
+      const pos = await getCurrentPositionSafe(true);
+      updateUserPositionMarker(pos.lat, pos.lng, pos.accuracy ?? lastUserPos?.accuracy ?? null, !pos.fallback);
+      if (map) {
+        map.setView([pos.lat, pos.lng], 15);
+        userMarker?.openPopup();
+      }
+      if (pos.fallback) {
+        const fallbackMsg = formatGpsFallbackMessage(pos.reason);
+        if (els.mapGpsStatus) els.mapGpsStatus.textContent = fallbackMsg;
+        showPopup(fallbackMsg);
+        return;
+      }
+      if (geoWatchId === null) startUserLocationWatch(true);
+      const found = await discoverNearbySafePoints(pos.lat, pos.lng, true);
+      updateUserPositionMarker(pos.lat, pos.lng, pos.accuracy ?? lastUserPos?.accuracy ?? null, true);
+      if (found.length > 0) {
+        showPopup(`📍 Đã xác định vị trí của bạn và gợi ý ${found.length} điểm an toàn trong bán kính 5 km!`);
+      } else {
+        showPopup(`📍 Đã cập nhật vị trí GPS: ${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}`);
+      }
+    } finally {
+      els.btnLocateMe.disabled = false;
+      els.btnLocateMe.textContent = origLabel;
     }
   });
 }
@@ -1650,31 +1698,59 @@ els.sosListTbody.addEventListener("click", async (e) => {
   }
 });
 
-function getCurrentPositionSafe() {
-  return new Promise((resolve) => {
-    if (lastUserPos && (Date.now() - lastUserPos.ts) < 15000) {
-      resolve({ lat: lastUserPos.lat, lng: lastUserPos.lng, fallback: false });
-      return;
-    }
-    if (!navigator.geolocation) {
-      resolve({ lat: FALLBACK_USER_COORDS[0], lng: FALLBACK_USER_COORDS[1], fallback: true });
-      return;
-    }
+async function getCurrentPositionSafe(forceFresh = false) {
+  if (!forceFresh && lastUserPos && (Date.now() - lastUserPos.ts) < 60000) {
+    return {
+      lat: lastUserPos.lat,
+      lng: lastUserPos.lng,
+      accuracy: lastUserPos.accuracy,
+      fallback: false,
+      reason: "cached"
+    };
+  }
+  if (!window.isSecureContext) {
+    return { lat: FALLBACK_USER_COORDS[0], lng: FALLBACK_USER_COORDS[1], accuracy: null, fallback: true, reason: "insecure" };
+  }
+  if (!navigator.geolocation) {
+    return { lat: FALLBACK_USER_COORDS[0], lng: FALLBACK_USER_COORDS[1], accuracy: null, fallback: true, reason: "unsupported" };
+  }
+
+  const requestPosition = (opts) => new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        lastUserPos = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: pos.coords.accuracy,
-          ts: Date.now(),
-          fallback: false
-        };
-        resolve({ lat: lastUserPos.lat, lng: lastUserPos.lng, fallback: false });
-      },
-      () => resolve({ lat: FALLBACK_USER_COORDS[0], lng: FALLBACK_USER_COORDS[1], fallback: true }),
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
+      (pos) => resolve({ ok: true, pos }),
+      (err) => resolve({ ok: false, err }),
+      opts
     );
   });
+
+  // Bước 1: Thử định vị chính xác cao (GPS/AGPS)
+  let attempt = await requestPosition({ enableHighAccuracy: true, timeout: 7000, maximumAge: 15000 });
+  // Bước 2: Nếu không phải bị từ chối quyền (code=1), tự hạ xuống định vị Wi-Fi/mạng để chạy mượt trên laptop Windows & trong nhà
+  if (!attempt.ok && attempt.err?.code !== 1) {
+    attempt = await requestPosition({ enableHighAccuracy: false, timeout: 12000, maximumAge: 300000 });
+  }
+
+  if (attempt.ok) {
+    const pos = attempt.pos;
+    lastUserPos = {
+      lat: pos.coords.latitude,
+      lng: pos.coords.longitude,
+      accuracy: pos.coords.accuracy,
+      ts: Date.now(),
+      fallback: false
+    };
+    return {
+      lat: lastUserPos.lat,
+      lng: lastUserPos.lng,
+      accuracy: lastUserPos.accuracy,
+      fallback: false,
+      reason: "ok"
+    };
+  }
+
+  const code = attempt.err?.code;
+  const reason = code === 1 ? "denied" : (code === 2 ? "unavailable" : (code === 3 ? "timeout" : "error"));
+  return { lat: FALLBACK_USER_COORDS[0], lng: FALLBACK_USER_COORDS[1], accuracy: null, fallback: true, reason };
 }
 
 let sosAttempt = 0;
@@ -1685,10 +1761,15 @@ async function triggerSOS() {
   els.sosCoords.textContent = "Đang định vị GPS của bạn...";
   els.sosRouteSummary.textContent = "Đang tìm đường sơ tán qua OSRM...";
 
-  const { lat, lng, fallback } = await getCurrentPositionSafe();
+  const { lat, lng, fallback, reason } = await getCurrentPositionSafe(false);
   if (attempt !== sosAttempt) return;
+  const sosFallbackNote = reason === "denied"
+    ? "Chưa cấp quyền Vị trí"
+    : (reason === "insecure"
+      ? "Chưa mở qua HTTPS an toàn"
+      : (reason === "timeout" ? "Quá thời gian chờ GPS" : "Thiết bị chưa lấy được vị trí mạng/GPS"));
   els.sosCoords.textContent = fallback
-    ? `⚠️ Không lấy được GPS trình duyệt — Dùng tọa độ mặc định gần trạm: ${lat.toFixed(5)}, ${lng.toFixed(5)}`
+    ? `⚠️ ${sosFallbackNote} — Dùng tọa độ mặc định gần trạm: ${lat.toFixed(5)}, ${lng.toFixed(5)}`
     : `📍 Tọa độ GPS của bạn: ${lat.toFixed(5)}, ${lng.toFixed(5)}`;
 
   if (db) {
