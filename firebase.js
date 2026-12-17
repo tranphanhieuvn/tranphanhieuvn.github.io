@@ -1808,12 +1808,15 @@ function applyRoleUI(user) {
 }
 
 els.btnAdminLogin.addEventListener("click", () => {
+  els.authEmail.value = "";
+  els.authPassword.value = "";
   els.authError.textContent = auth ? "" : "Đang chờ kết nối dịch vụ xác thực Firebase.";
   els.authOverlay.showModal();
 });
 els.btnCloseAuth.addEventListener("click", () => els.authOverlay.close());
 els.authOverlay.addEventListener("close", () => {
   if (els.authOverlay.open) return;
+  els.authEmail.value = "";
   els.authPassword.value = "";
   els.authError.textContent = "";
 });
