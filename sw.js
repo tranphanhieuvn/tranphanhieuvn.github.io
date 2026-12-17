@@ -2,8 +2,18 @@
  * - Chỉ cache các file giao diện cùng origin (network-first: luôn lấy bản mới nhất khi có mạng).
  * - KHÔNG chặn Firebase, CDN, OSRM, tile bản đồ, luồng camera (đi thẳng ra mạng).
  */
-const CACHE_NAME = "pwa-link-v11";
-const SHELL = ["./", "./index.html", "./firebase.js", "./manifest.json", "./icon-192.png", "./icon-512.png"];
+const CACHE_NAME = "pwa-link-v12";
+const SHELL_PATHS = ["", "index.html", "firebase.js", "manifest.json", "icon-192.png", "icon-512.png"];
+const SHELL = [
+  "./",
+  "./index.html",
+  "./firebase.js?v=12",
+  "./manifest.json?v=12",
+  "./icon-192.png?v=12",
+  "./icon-512.png?v=12"
+];
+const BASE_PATHNAME = new URL("./", self.location.href).pathname;
+const ALLOWED_PATHNAMES = new Set(SHELL_PATHS.map((p) => BASE_PATHNAME + p));
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -24,10 +34,10 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin || !SHELL.some((path) => new URL(path, self.location.href).href === url.href)) return;
+  if (url.origin !== self.location.origin || !ALLOWED_PATHNAMES.has(url.pathname)) return;
 
   event.respondWith(
-    fetch(req)
+    fetch(new Request(req, { cache: "no-store" }))
       .then((res) => {
         if (res && res.ok) {
           const copy = res.clone();

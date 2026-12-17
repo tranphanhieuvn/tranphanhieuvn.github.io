@@ -1729,12 +1729,21 @@ function formatAuthError(err) {
   if (code === "auth/invalid-credential" || code === "auth/wrong-password" || code === "auth/user-not-found") {
     return "Sai email hoặc mật khẩu!";
   }
+  if (code === "auth/unauthorized-domain") {
+    return "Tên miền này chưa được thêm vào Authorized domains trên Firebase Authentication.";
+  }
+  if (code === "auth/too-many-requests") {
+    return "Thử đăng nhập sai quá nhiều lần. Vui lòng đợi ít phút rồi thử lại.";
+  }
+  if (code === "auth/network-request-failed") {
+    return "Lỗi kết nối mạng tới Firebase. Hãy kiểm tra Wi-Fi/4G.";
+  }
   if (code === "auth/email-already-in-use") return "Email này đã được đăng ký.";
   if (code === "auth/weak-password") return "Mật khẩu phải có ít nhất 6 ký tự.";
   if (code === "auth/operation-not-allowed") {
     return "Firebase chưa cho phép đăng nhập bằng mật khẩu.";
   }
-  return "Không đăng nhập được. Kiểm tra mạng và thử lại.";
+  return `Không đăng nhập được${code ? ` (${code})` : ""}. Kiểm tra mạng và thử lại.`;
 }
 
 function applyRoleUI(user) {
