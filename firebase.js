@@ -3582,6 +3582,9 @@ let cloudCamActive = false;
 let cameraVersion = 0;
 let cameraTimer = null;
 let firstFramePoll = null;
+let tunnelSnapshotTimer = null;
+let tunnelWs = null;
+let tunnelBlobUrl = "";
 let aiVersion = 0;
 const isHttps = location.protocol === "https:";
 const defaultPlaceholder = els.camPlaceholder.innerHTML;
@@ -3627,9 +3630,53 @@ function describeCamera() {
   }
 }
 
+function tunnelCaptureEndpoint(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    const isTunnelHost = /(?:^|\.)(?:trycloudflare\.com|lhr\.life|ngrok-free\.app|ngrok\.io)$/i.test(u.hostname);
+    if (/\/capture$/i.test(u.pathname)) return u.origin + u.pathname;
+    if (isTunnelHost && /\/stream$/i.test(u.pathname)) {
+      return u.origin + u.pathname.replace(/\/stream$/i, "/capture");
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function tunnelWsEndpoint(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    const isTunnelHost = /(?:^|\.)(?:trycloudflare\.com|lhr\.life|ngrok-free\.app|ngrok\.io)$/i.test(u.hostname);
+    if (!isTunnelHost && !/\/(?:stream|capture|ws)$/i.test(u.pathname)) return null;
+    if (!isTunnelHost) return null;
+    const wsProto = u.protocol === "https:" ? "wss:" : "ws:";
+    const basePath = u.pathname.replace(/\/(?:stream|capture|ws)$/i, "");
+    return wsProto + "//" + u.host + basePath + "/ws";
+  } catch {
+    return null;
+  }
+}
+
+function revokeTunnelBlob() {
+  if (tunnelBlobUrl) {
+    try { URL.revokeObjectURL(tunnelBlobUrl); } catch {}
+    tunnelBlobUrl = "";
+  }
+}
+
 function clearCameraTimers() {
   clearTimeout(cameraTimer);
   clearInterval(firstFramePoll);
+  clearTimeout(tunnelSnapshotTimer);
+  tunnelSnapshotTimer = null;
+  if (tunnelWs) {
+    const ws = tunnelWs;
+    tunnelWs = null;
+    ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+    try { ws.close(); } catch {}
+  }
+  revokeTunnelBlob();
 }
 
 function stopCamera(message = "") {
@@ -3723,6 +3770,8 @@ async function startCamera(mode = "auto") {
 
   if (url || useCloud) {
     const img = els.camImg;
+    const captureUrl = !useCloud ? tunnelCaptureEndpoint(url) : null;
+    const wsUrl = !useCloud ? tunnelWsEndpoint(url) : null;
     const checkImage = () => {
       if (img.naturalWidth && img.naturalHeight) ready(img);
     };
@@ -3733,6 +3782,124 @@ async function startCamera(mode = "auto") {
       cloudCamActive = false;
       if (isCurrentUserAdmin) img.crossOrigin = "anonymous";
       else img.removeAttribute("crossorigin");
+    }
+
+    const startCapturePolling = () => {
+      let consecutiveErrors = 0;
+      const scheduleNextSnap = (delayMs) => {
+        clearTimeout(tunnelSnapshotTimer);
+        tunnelSnapshotTimer = setTimeout(() => {
+          if (ticket === cameraVersion) {
+            img.src = captureUrl + "?t=" + Date.now();
+          }
+        }, delayMs);
+      };
+      img.onload = () => {
+        consecutiveErrors = 0;
+        checkImage();
+        if (ticket === cameraVersion) scheduleNextSnap(80);
+      };
+      img.onerror = () => {
+        if (!activeMediaSource || ++consecutiveErrors >= 5) {
+          fail("Không đọc được luồng ảnh từ HTTPS Tunnel. Hãy kiểm tra START_CAM_TUNNEL.ps1 và nguồn ESP32-CAM.");
+        } else if (ticket === cameraVersion) {
+          scheduleNextSnap(350);
+        }
+      };
+      firstFramePoll = setInterval(checkImage, 250);
+      cameraTimer = setTimeout(() => fail("Trạm chưa trả hình ảnh qua Tunnel. Hãy kiểm tra ESP32-CAM đang bật."), 15000);
+      img.src = captureUrl + "?t=" + Date.now();
+      checkImage();
+    };
+
+    if (wsUrl && typeof WebSocket !== "undefined") {
+      // Binary WebSocket (wss://.../ws): đẩy liên tục 10-14 FPS qua Cloudflare, không bị buffer hay nghẽn RTT
+      img.removeAttribute("crossorigin");
+      let gotWsFrame = false;
+      let decoding = false;
+      let pendingBlob = null;
+
+      const paintBlob = (blob) => {
+        if (ticket !== cameraVersion) return;
+        decoding = true;
+        const nextUrl = URL.createObjectURL(blob);
+        const prevUrl = tunnelBlobUrl;
+        tunnelBlobUrl = nextUrl;
+        img.onload = () => {
+          if (prevUrl) { try { URL.revokeObjectURL(prevUrl); } catch {} }
+          checkImage();
+          decoding = false;
+          if (pendingBlob && ticket === cameraVersion) {
+            const queued = pendingBlob;
+            pendingBlob = null;
+            paintBlob(queued);
+          }
+        };
+        img.onerror = () => {
+          decoding = false;
+          try { URL.revokeObjectURL(nextUrl); } catch {}
+        };
+        img.src = nextUrl;
+      };
+
+      const connectWs = () => {
+        if (ticket !== cameraVersion) return;
+        const ws = new WebSocket(wsUrl);
+        ws.binaryType = "blob";
+        tunnelWs = ws;
+        ws.onmessage = (ev) => {
+          if (ticket !== cameraVersion) return;
+          const blob = ev.data instanceof Blob ? ev.data : new Blob([ev.data], { type: "image/jpeg" });
+          gotWsFrame = true;
+          if (decoding) pendingBlob = blob;
+          else paintBlob(blob);
+        };
+        ws.onerror = () => {
+          if (!gotWsFrame && captureUrl && ticket === cameraVersion) {
+            if (tunnelWs === ws) tunnelWs = null;
+            try { ws.close(); } catch {}
+            clearTimeout(cameraTimer);
+            clearInterval(firstFramePoll);
+            if (isCurrentUserAdmin) img.crossOrigin = "anonymous";
+            startCapturePolling();
+          }
+        };
+        ws.onclose = () => {
+          if (tunnelWs !== ws || ticket !== cameraVersion) return;
+          tunnelWs = null;
+          if (!gotWsFrame && captureUrl) {
+            clearTimeout(cameraTimer);
+            clearInterval(firstFramePoll);
+            if (isCurrentUserAdmin) img.crossOrigin = "anonymous";
+            startCapturePolling();
+          } else {
+            tunnelSnapshotTimer = setTimeout(connectWs, 1200);
+          }
+        };
+      };
+
+      firstFramePoll = setInterval(checkImage, 250);
+      cameraTimer = setTimeout(() => {
+        if (!gotWsFrame && captureUrl && ticket === cameraVersion) {
+          if (tunnelWs) {
+            const old = tunnelWs;
+            tunnelWs = null;
+            old.onclose = old.onerror = old.onmessage = null;
+            try { old.close(); } catch {}
+          }
+          if (isCurrentUserAdmin) img.crossOrigin = "anonymous";
+          startCapturePolling();
+        } else if (!activeMediaSource) {
+          fail("Trạm chưa trả hình ảnh qua WebSocket. Hãy kiểm tra START_CAM_TUNNEL.ps1.");
+        }
+      }, 6000);
+      connectWs();
+      return;
+    }
+
+    if (captureUrl) {
+      startCapturePolling();
+      return;
     }
     img.onload = checkImage;
     img.onerror = () => fail(
