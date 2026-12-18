@@ -1685,16 +1685,14 @@ function attachTelemetryListeners() {
   listen("esp_cam/stream_url", (snap) => {
     const prevStream = stationStream;
     stationStream = typeof snap.val() === "string" ? snap.val().trim() : "";
-    if (els.camUrl) {
-      els.camUrl.placeholder = stationStream || "Địa chỉ luồng MJPEG/HTTPS của ESP32-CAM";
-      const curVal = els.camUrl.value.trim();
-      if (
-        /^https:\/\//i.test(stationStream)
-        && (!curVal || curVal === prevStream || (isHttps && /^http:/i.test(curVal)))
-      ) {
-        els.camUrl.value = stationStream;
-      }
-    }
+    applyStationCameraUrl(stationStream, prevStream);
+    describeCamera();
+  });
+
+  listen("esp_cam/tunnel_url", (snap) => {
+    const prevTunnel = tunnelStream;
+    tunnelStream = typeof snap.val() === "string" ? snap.val().trim() : "";
+    applyStationCameraUrl(tunnelStream, prevTunnel);
     describeCamera();
   });
 
@@ -2461,6 +2459,7 @@ function applyRoleUI(user) {
     Object.assign(liveState, emptyState);
     readings.clear();
     stationStream = "";
+    tunnelStream = "";
     cloudCamFrame = "";
     cloudCamLastTs = null;
     cloudCamLastRecvMs = 0;
@@ -3645,6 +3644,7 @@ if (els.chkAiPersonBuzzer) {
 
 // Đọc địa chỉ không khởi động luồng. Chỉ mở khi người xem bấm nút; Khách KHÔNG bao giờ tự mở webcam selfie.
 let stationStream = "";
+let tunnelStream = "";
 let cloudCamFrame = "";
 let cloudCamLastTs = null;
 let cloudCamLastRecvMs = 0;
@@ -3665,13 +3665,35 @@ function hasCloudFrame() {
     && cloudCamFrame.length > 64;
 }
 
+function effectiveStationStream() {
+  if (isHttps) {
+    if (/^https:\/\//i.test(tunnelStream)) return tunnelStream;
+    if (/^https:\/\//i.test(stationStream)) return stationStream;
+  }
+  return stationStream || tunnelStream;
+}
+
+function applyStationCameraUrl(nextUrl, prevUrl) {
+  if (!els.camUrl) return;
+  const displayHint = effectiveStationStream();
+  els.camUrl.placeholder = displayHint || "Địa chỉ luồng MJPEG/HTTPS của ESP32-CAM";
+  if (!/^https:\/\//i.test(nextUrl)) return;
+  const curVal = els.camUrl.value.trim();
+  const isStaleTunnel = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com/i.test(curVal);
+  const isMalformed = /^h{2,}ttps?:\/\//i.test(curVal);
+  if (!curVal || curVal === prevUrl || (isHttps && /^http:/i.test(curVal)) || isStaleTunnel || isMalformed) {
+    els.camUrl.value = nextUrl;
+  }
+}
+
 function cameraAddress() {
-  return (isCurrentUserAdmin && els.camUrl.value.trim()) || stationStream;
+  return (isCurrentUserAdmin && els.camUrl.value.trim()) || effectiveStationStream();
 }
 
 function usableAddress(value) {
   try {
-    const url = new URL(value);
+    const cleaned = String(value || "").trim().replace(/^h+(https?:\/\/)/i, "$1");
+    const url = new URL(cleaned);
     if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return null;
     if (isHttps && url.protocol === "http:") return null;
     return url.href;
@@ -3870,7 +3892,7 @@ async function startCamera(mode = "auto") {
         if (ticket === cameraVersion) scheduleNextSnap(80);
       };
       img.onerror = () => {
-        if (!activeMediaSource || ++consecutiveErrors >= 5) {
+        if (++consecutiveErrors >= 6) {
           fail("Không đọc được luồng ảnh từ HTTPS Tunnel. Hãy kiểm tra START_CAM_TUNNEL.ps1 và nguồn ESP32-CAM.");
         } else if (ticket === cameraVersion) {
           scheduleNextSnap(350);
