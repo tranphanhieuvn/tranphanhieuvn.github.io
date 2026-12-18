@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "vn.pwalink.app",
+      "sha256_cert_fingerprints": [
+        "95:93:FA:51:1F:55:03:E3:EA:AA:0C:4F:A3:F6:34:E6:0C:AF:CE:21:61:43:24:27:28:59:3E:39:8A:F6:6A:14"
+      ]
+    }
+  }
+]
