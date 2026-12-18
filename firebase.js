@@ -3388,6 +3388,7 @@ const AI_CONFIRM_FRAMES = 2;
 const AI_CLEAR_HOLD_MS = 3200;
 const PERSON_SCORE_THRESHOLD = 0.55;
 const TM_URL_STORAGE_KEY = "pwa_link_tm_url";
+const DEFAULT_TM_URL = "https://teachablemachine.withgoogle.com/models/aMN-mNLBs/";
 const TM_THRESHOLD_STORAGE_KEY = "pwa_link_tm_threshold";
 let tmHazardThreshold = 0.70;
 
@@ -4003,7 +4004,7 @@ document.getElementById("btn-use-webcam").addEventListener("click", () => startC
 window.addEventListener("pagehide", () => stopCamera());
 describeCamera();
 try {
-  if (els.tmUrl) els.tmUrl.value = localStorage.getItem(TM_URL_STORAGE_KEY) || "";
+  if (els.tmUrl) els.tmUrl.value = (localStorage.getItem(TM_URL_STORAGE_KEY) || "").trim() || DEFAULT_TM_URL;
   const savedPct = clampTmThresholdPct(localStorage.getItem(TM_THRESHOLD_STORAGE_KEY) || 70);
   tmHazardThreshold = savedPct / 100;
   if (els.inputTmThreshold) els.inputTmThreshold.value = String(savedPct);
@@ -4175,8 +4176,7 @@ if (els.btnLoadTmAi) {
 
     let baseUrl = els.tmUrl ? els.tmUrl.value.trim() : "";
     if (!baseUrl) {
-      setTmModelState("Chưa tải", "idle");
-      return alert("Vui lòng dán đường dẫn mô hình từ Google Teachable Machine (https://teachablemachine.withgoogle.com/models/.../)!");
+      baseUrl = DEFAULT_TM_URL;
     }
     if (!baseUrl.endsWith("/")) baseUrl += "/";
     if (els.tmUrl) els.tmUrl.value = baseUrl;
