@@ -1,8 +1,8 @@
 /* ROBOT PWA-LINK — Service Worker tối giản (cho PWA/APK)
  * - Chỉ cache các file giao diện cùng origin (network-first: luôn lấy bản mới nhất khi có mạng).
- * - KHÔNG chặn Firebase, CDN, OSRM, tile bản đồ, luồng camera (đi thẳng ra mạng).
+ * - KHÔNG chặn Firebase, CDN, OSRM, tile bản đồ, luồng camera hoặc /.well-known/assetlinks.json (đi thẳng ra mạng).
  */
-const CACHE_NAME = "pwa-link-v14";
+const CACHE_NAME = "pwa-link-v15";
 const SHELL_PATHS = ["", "index.html", "firebase.js", "manifest.json", "icon-192.png", "icon-512.png"];
 const SHELL = [
   "./",
@@ -34,6 +34,7 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
+  if (url.pathname.includes("/.well-known/")) return;
   if (url.origin !== self.location.origin || !ALLOWED_PATHNAMES.has(url.pathname)) return;
 
   event.respondWith(
