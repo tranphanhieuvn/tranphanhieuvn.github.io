@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#081522" />
-  <link rel="manifest" href="manifest.json?v=18" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=18" />
-  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=18" />
-  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=18" />
+  <link rel="manifest" href="manifest.json?v=19" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=19" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=19" />
+  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=19" />
   <title>ROBOT PWA-LINK | Giám sát Sạt lở &amp; Ngập lụt Cao Bằng</title>
 
   <!-- Chart.js cho biểu đồ cảm biến thời gian thực -->
@@ -642,7 +642,7 @@
   <div class="container">
     <header>
       <div class="brand">
-        <img src="icon-192.png?v=18" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
+        <img src="icon-192.png?v=19" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
         <div>
           <h1>ROBOT <span>PWA-LINK</span></h1>
           <div class="sub">Cảnh báo sạt lở và ngập lụt vùng cao</div>
@@ -931,6 +931,10 @@
             <label class="ai-mode-toggle" title="Bật để chạy cùng lúc cả AI Người và AI Sạt lở">
               <input id="chk-ai-parallel" type="checkbox" />
               <span>Chạy song song 2 AI</span>
+            </label>
+            <label class="ai-mode-toggle" title="Tự động bật còi Buzzer D4 trên Arduino UNO khi AI phát hiện người">
+              <input id="chk-ai-person-buzzer" type="checkbox" checked />
+              <span>🔊 Còi khi thấy người</span>
             </label>
           </div>
           <div class="cam-controls">
@@ -1243,7 +1247,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="firebase.js?v=18"></script>
+  <script type="module" src="firebase.js?v=19"></script>
   <script>
     // Đăng ký Service Worker (chỉ chạy trên HTTPS hoặc localhost) để cài PWA/APK ổn định
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
@@ -1256,7 +1260,7 @@
             location.reload();
           }
         });
-        navigator.serviceWorker.register("sw.js?v=18").then((reg) => {
+        navigator.serviceWorker.register("sw.js?v=19").then((reg) => {
           reg.update().catch(() => {});
         }).catch(() => {});
       });

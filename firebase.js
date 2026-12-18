@@ -258,6 +258,7 @@ const els = {
   camPlaceholder: document.getElementById("cam-placeholder"),
   btnLoadAi: document.getElementById("btn-load-ai"),
   chkAiParallel: document.getElementById("chk-ai-parallel"),
+  chkAiPersonBuzzer: document.getElementById("chk-ai-person-buzzer"),
   tmUrl: document.getElementById("input-tm-url"),
   btnLoadTmAi: document.getElementById("btn-load-tm-ai"),
   aiModelStatus: document.getElementById("ai-model-status"),
@@ -409,6 +410,7 @@ function showPopup(msg) {
 
 // ===================== 4b. VIỆT HÓA TRẠNG THÁI & GIỌNG NÓI (WEB SPEECH API) =====================
 const VOICE_COOLDOWN_MS = 10000;
+const PERSON_VOICE_REMIND_MS = 30000;
 const SENSOR_VOICE_REMIND_MS = 45000;
 const POPUP_DANGER_REMIND_MS = 30000;
 const LOG_SAME_STATE_INTERVAL_MS = 12000;
@@ -759,10 +761,13 @@ function renderTelemetry(data) {
   if (waterJustCleared) {
     voiceLastSpoken.water = 0;
   }
+  if (!isAiDanger && alertSpamState.prevAiDanger) {
+    voiceLastSpoken.person = 0;
+  }
 
   if (isAiDanger || isWaterDanger || isSoilDanger || isVibDanger) {
     if (isPersonNote) {
-      speakVietnamese(MSG_PERSON_VOICE, "person", false, VOICE_COOLDOWN_MS);
+      speakVietnamese(MSG_PERSON_VOICE, "person", false, aiJustEntered ? 0 : PERSON_VOICE_REMIND_MS);
     } else if (isWaterDanger) {
       speakVietnamese(MSG_WATER_VOICE, "water", false, waterJustEntered ? 0 : SENSOR_VOICE_REMIND_MS);
     } else if (isVibDanger) {
@@ -774,11 +779,13 @@ function renderTelemetry(data) {
     }
   }
 
+  // Chuẩn hóa khóa AI để % thay đổi nhẹ không kích hoạt spam popup/log liên tục
+  const aiDangerTag = isAiDanger ? (isPersonNote ? "A:PERSON" : (isLandslideNote ? "A:HAZARD" : "A:OTHER")) : "";
   const dangerKey = [
     isWaterDanger ? "W" : "",
     isSoilDanger ? "S" : "",
     isVibDanger ? "V" : "",
-    isAiDanger ? ("A:" + aiNote) : ""
+    aiDangerTag
   ].filter(Boolean).join("|");
 
   if (status === "DANGER" || isDanger) {
@@ -3338,13 +3345,16 @@ let tmLoading = false;
 let aiLoopActive = false;
 let activeMediaSource = null; // img (ESP32-CAM) hoặc video (Webcam)
 
-let lastCocoPushMs = 0;
-let lastTmPushMs = 0;
 let lastPersonSeenMs = 0;
 let lastHazardSeenMs = 0;
 let cocoAlertWasPushed = false;
 let tmHazardAlertPushed = false;
+let personHitStreak = 0;
+let hazardHitStreak = 0;
+let lastTmHazardType = "";
 
+const AI_CONFIRM_FRAMES = 2;
+const AI_CLEAR_HOLD_MS = 3200;
 const PERSON_SCORE_THRESHOLD = 0.55;
 const TM_HAZARD_THRESHOLD = 0.70;
 const aiFrameCanvas = document.createElement("canvas");
@@ -3453,9 +3463,10 @@ function classifyTmLabel(className) {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
+    .replace(/đ/g, "d")
     .replace(/[\s-]+/g, "_");
-  if (/sat_?lo|landslide|sut_?dat/.test(norm)) return "sat_lo";
-  if (/ngap_?nuoc|ngap|lu_?lut|flood/.test(norm)) return "ngap_nuoc";
+  if (/sat_?lo|landslide|sut_?dat|da_?roi|nut_?dat|lo_?dat/.test(norm)) return "sat_lo";
+  if (/ngap_?nuoc|ngap|lu_?lut|lu_?quet|\blu\b|flood|nuoc_?dang/.test(norm)) return "ngap_nuoc";
   return "an_toan";
 }
 
@@ -3472,6 +3483,8 @@ function pushFirebaseAiAlert(aiState, note, source) {
 function stopCocoAi(updateStatus = true) {
   cocoRunning = false;
   tmPersonDetected = false;
+  personHitStreak = 0;
+  voiceLastSpoken.person = 0;
   if (els.btnLoadAi) {
     els.btnLoadAi.textContent = "🧠 Bật AI Người (COCO-SSD)";
     els.btnLoadAi.className = "btn-success";
@@ -3480,6 +3493,7 @@ function stopCocoAi(updateStatus = true) {
     cocoAlertWasPushed = false;
     if (!tmHazardAlertPushed && !manualLandslideAlert) {
       pushFirebaseAiAlert("NO DANGER", "Bình thường", "WEB_COCO_SSD");
+      sendCommand("X");
     }
   }
   if (updateStatus) {
@@ -3496,13 +3510,15 @@ function stopCocoAi(updateStatus = true) {
 function stopTmAi(updateStatus = true) {
   tmRunning = false;
   tmHazardDetected = false;
+  hazardHitStreak = 0;
+  lastTmHazardType = "";
   if (els.btnLoadTmAi) {
     els.btnLoadTmAi.textContent = "🧠 Bật AI Sạt lở";
     els.btnLoadTmAi.className = "btn-primary";
   }
   if (tmHazardAlertPushed) {
     tmHazardAlertPushed = false;
-    if (!tmPersonDetected && !manualLandslideAlert) {
+    if (!cocoAlertWasPushed && !manualLandslideAlert) {
       pushFirebaseAiAlert("NO DANGER", "Bình thường", "WEB_TM_AI");
       sendCommand("X");
     }
@@ -3516,6 +3532,19 @@ function stopTmAi(updateStatus = true) {
       els.aiOverlay.style.borderColor = "#38bdf8";
     }
   }
+}
+
+if (els.chkAiPersonBuzzer) {
+  els.chkAiPersonBuzzer.addEventListener("change", () => {
+    if (!requireAdmin("togglePersonBuzzer")) return;
+    if (!els.chkAiPersonBuzzer.checked && cocoAlertWasPushed) {
+      cocoAlertWasPushed = false;
+      if (!tmHazardAlertPushed && !manualLandslideAlert) {
+        pushFirebaseAiAlert("NO DANGER", "Bình thường", "WEB_COCO_SSD");
+        sendCommand("X");
+      }
+    }
+  });
 }
 
 // Đọc địa chỉ không khởi động luồng. Chỉ mở khi người xem bấm nút; Khách KHÔNG bao giờ tự mở webcam selfie.
@@ -3935,7 +3964,7 @@ async function runAiLoop(version = aiVersion) {
       const statusParts = [];
       let anyDanger = false;
 
-      // 1. Chế độ 1: COCO-SSD Nhận diện người
+      // 1. Chế độ 1: COCO-SSD Nhận diện người (có chống rung 2 khung hình + không spam + bật còi Buzzer D4)
       if (cocoRunning && cocoModel) {
         const predictions = await cocoModel.detect(aiFrameCanvas);
         if (version !== aiVersion || !isCurrentUserAdmin) return;
@@ -3944,36 +3973,61 @@ async function runAiLoop(version = aiVersion) {
           .filter((p) => p.class === "person" && p.score >= PERSON_SCORE_THRESHOLD)
           .sort((a, b) => b.score - a.score);
 
+        const buzzerEnabledOnPerson = els.chkAiPersonBuzzer ? els.chkAiPersonBuzzer.checked : true;
         if (detectedPersons.length > 0) {
+          personHitStreak++;
           lastPersonSeenMs = Date.now();
-          tmPersonDetected = true;
-          anyDanger = true;
-          const topPct = Math.round(detectedPersons[0].score * 100);
-          statusParts.push(
-            detectedPersons.length === 1
-              ? `Phát hiện người (${topPct}%)`
-              : `Phát hiện ${detectedPersons.length} người (${topPct}%)`
-          );
-          speakVietnamese(MSG_PERSON_VOICE, "person");
+          if (personHitStreak >= AI_CONFIRM_FRAMES || tmPersonDetected) {
+            const justEntered = !tmPersonDetected;
+            tmPersonDetected = true;
+            anyDanger = true;
+            const topPct = Math.round(detectedPersons[0].score * 100);
+            statusParts.push(
+              detectedPersons.length === 1
+                ? `Phát hiện người (${topPct}%)`
+                : `Phát hiện ${detectedPersons.length} người (${topPct}%)`
+            );
+            speakVietnamese(MSG_PERSON_VOICE, "person", false, justEntered ? 0 : PERSON_VOICE_REMIND_MS);
 
-          if (Date.now() - lastCocoPushMs >= 6000) {
-            lastCocoPushMs = Date.now();
-            cocoAlertWasPushed = true;
-            pushFirebaseAiAlert("DANGER", `Phát hiện ${detectedPersons.length} người (${topPct}%)!`, "WEB_COCO_SSD");
+            if (buzzerEnabledOnPerson) {
+              if (!cocoAlertWasPushed) {
+                cocoAlertWasPushed = true;
+                pushFirebaseAiAlert("DANGER", "Phát hiện người trong vùng nguy hiểm!", "WEB_COCO_SSD");
+                sendCommand("Z");
+              }
+            } else if (cocoAlertWasPushed) {
+              cocoAlertWasPushed = false;
+              if (!tmHazardAlertPushed && !manualLandslideAlert) {
+                pushFirebaseAiAlert("NO DANGER", "Bình thường", "WEB_COCO_SSD");
+                sendCommand("X");
+              }
+            }
+          } else {
+            statusParts.push("Đang xác nhận có người...");
           }
         } else {
-          if (Date.now() - lastPersonSeenMs > 3000) {
-            tmPersonDetected = false;
+          personHitStreak = 0;
+          if (tmPersonDetected && (Date.now() - lastPersonSeenMs <= AI_CLEAR_HOLD_MS)) {
+            anyDanger = true;
+            statusParts.push("Phát hiện người");
+          } else {
+            if (tmPersonDetected) {
+              tmPersonDetected = false;
+              voiceLastSpoken.person = 0;
+            }
             if (cocoAlertWasPushed) {
               cocoAlertWasPushed = false;
-              if (!tmHazardDetected) pushFirebaseAiAlert("NO DANGER", "Bình thường", "WEB_COCO_SSD");
+              if (!tmHazardAlertPushed && !manualLandslideAlert) {
+                pushFirebaseAiAlert("NO DANGER", "Bình thường", "WEB_COCO_SSD");
+                sendCommand("X");
+              }
             }
+            statusParts.push("Không có người");
           }
-          statusParts.push("Không có người");
         }
       }
 
-      // 2. Chế độ 2: Teachable Machine Nhận diện sạt lở / ngập nước (an_toan, sat_lo, ngap_nuoc)
+      // 2. Chế độ 2: Teachable Machine Nhận diện sạt lở / ngập nước (chống rung + không spam + Buzzer D4)
       if (tmRunning && tmModel) {
         const tmPreds = await tmModel.predict(aiFrameCanvas);
         if (version !== aiVersion || !isCurrentUserAdmin) return;
@@ -3984,35 +4038,48 @@ async function runAiLoop(version = aiVersion) {
         const topType = classifyTmLabel(top?.className);
 
         if ((topType === "sat_lo" || topType === "ngap_nuoc") && top.probability > TM_HAZARD_THRESHOLD) {
+          hazardHitStreak++;
           lastHazardSeenMs = Date.now();
-          tmHazardDetected = true;
-          anyDanger = true;
-          const viTag = topType === "sat_lo" ? `⚠️ SẠT LỞ ${topPct}%` : `⚠️ NGẬP NƯỚC ${topPct}%`;
-          const viTypeText = topType === "sat_lo" ? "sạt lở" : "ngập nước";
+          if (hazardHitStreak >= AI_CONFIRM_FRAMES || tmHazardDetected) {
+            const justEntered = !tmHazardDetected;
+            tmHazardDetected = true;
+            anyDanger = true;
+            const viTag = topType === "sat_lo" ? `⚠️ SẠT LỞ ${topPct}%` : `⚠️ NGẬP NƯỚC ${topPct}%`;
+            const fixedNote = topType === "sat_lo"
+              ? "AI Camera phát hiện SẠT LỞ!"
+              : "AI Camera phát hiện NGẬP NƯỚC!";
 
-          hazardBox = { label: viTag };
-          statusParts.push(viTag);
-          updateDangerCircle(true);
-          speakVietnamese(topType === "sat_lo" ? MSG_LANDSLIDE_VOICE : MSG_FLOOD_VOICE, "landslide");
+            hazardBox = { label: viTag };
+            statusParts.push(viTag);
+            updateDangerCircle(true);
+            speakVietnamese(topType === "sat_lo" ? MSG_LANDSLIDE_VOICE : MSG_FLOOD_VOICE, "landslide", false, justEntered ? 0 : SENSOR_VOICE_REMIND_MS);
 
-          if (Date.now() - lastTmPushMs >= 6000) {
-            lastTmPushMs = Date.now();
-            tmHazardAlertPushed = true;
-            pushFirebaseAiAlert("DANGER", `AI Camera phát hiện sạt lở/ngập (${viTypeText} ${topPct}%)`, "WEB_TM_AI");
-            sendCommand("Z"); // Bật còi Buzzer D4 trên UNO qua ESP32-S3
+            if (!tmHazardAlertPushed || lastTmHazardType !== topType) {
+              tmHazardAlertPushed = true;
+              lastTmHazardType = topType;
+              pushFirebaseAiAlert("DANGER", fixedNote, "WEB_TM_AI");
+              sendCommand("Z");
+            }
+          } else {
+            statusParts.push("Đang kiểm tra dấu hiệu sạt lở/ngập...");
           }
         } else {
-          if (Date.now() - lastHazardSeenMs > 3000) {
+          hazardHitStreak = 0;
+          if (tmHazardDetected && (Date.now() - lastHazardSeenMs <= AI_CLEAR_HOLD_MS)) {
+            anyDanger = true;
+            statusParts.push(lastTmHazardType === "ngap_nuoc" ? "⚠️ NGẬP NƯỚC" : "⚠️ SẠT LỞ");
+          } else {
             tmHazardDetected = false;
+            lastTmHazardType = "";
             if (tmHazardAlertPushed) {
               tmHazardAlertPushed = false;
-              if (!tmPersonDetected && !manualLandslideAlert) {
+              if (!cocoAlertWasPushed && !manualLandslideAlert) {
                 pushFirebaseAiAlert("NO DANGER", "Bình thường", "WEB_TM_AI");
-                sendCommand("X"); // Tắt còi từ xa khi đã an toàn trở lại
+                sendCommand("X");
               }
             }
+            statusParts.push(`Môi trường: An toàn (${topPct}%)`);
           }
-          statusParts.push(`Môi trường: An toàn (${topPct}%)`);
         }
       }
 
