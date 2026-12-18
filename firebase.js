@@ -52,6 +52,10 @@ const firebaseConfig = {
  *     "auth_logs": {
  *       ".read": "auth != null && auth.token.email == 'admin@pwalink.com'",
  *       ".write": "auth != null"
+ *     },
+ *     "app_config": {
+ *       ".read": true,
+ *       ".write": "auth != null && auth.token.email == 'admin@pwalink.com'"
  *     }
  *   }
  * }
@@ -292,7 +296,39 @@ const els = {
   authPasswordConfirm: document.getElementById("auth-password-confirm"),
   authModeHint: document.getElementById("auth-mode-hint"),
   btnLogin: document.getElementById("btn-login"),
-  authError: document.getElementById("auth-error")
+  authError: document.getElementById("auth-error"),
+  selectWeatherLoc: document.getElementById("select-weather-loc"),
+  btnRefreshWeather: document.getElementById("btn-refresh-weather"),
+  weatherAlertBanner: document.getElementById("weather-alert-banner"),
+  weatherAlertTitle: document.getElementById("weather-alert-title"),
+  weatherAlertDesc: document.getElementById("weather-alert-desc"),
+  weatherUpdated: document.getElementById("weather-updated"),
+  weatherIcon: document.getElementById("weather-icon"),
+  weatherTemp: document.getElementById("weather-temp"),
+  weatherDesc: document.getElementById("weather-desc"),
+  weatherFeels: document.getElementById("weather-feels"),
+  weatherHumidity: document.getElementById("weather-humidity"),
+  weatherWind: document.getElementById("weather-wind"),
+  weatherRainNow: document.getElementById("weather-rain-now"),
+  weatherRain24h: document.getElementById("weather-rain-24h"),
+  weatherHourly: document.getElementById("weather-hourly"),
+  weatherDaily: document.getElementById("weather-daily"),
+  btnOpenChat: document.getElementById("btn-open-chat"),
+  aiChatPanel: document.getElementById("ai-chat-panel"),
+  geminiStatusBadge: document.getElementById("gemini-status-badge"),
+  btnGeminiSettings: document.getElementById("btn-gemini-settings"),
+  btnCloseChat: document.getElementById("btn-close-chat"),
+  geminiKeyPanel: document.getElementById("gemini-key-panel"),
+  inputGeminiKey: document.getElementById("input-gemini-key"),
+  chkSyncGeminiFb: document.getElementById("chk-sync-gemini-fb"),
+  btnSaveGeminiKey: document.getElementById("btn-save-gemini-key"),
+  btnClearGeminiKey: document.getElementById("btn-clear-gemini-key"),
+  geminiKeyStatus: document.getElementById("gemini-key-status"),
+  aiChatChips: document.getElementById("ai-chat-chips"),
+  aiChatMessages: document.getElementById("ai-chat-messages"),
+  aiChatForm: document.getElementById("ai-chat-form"),
+  inputAiChat: document.getElementById("input-ai-chat"),
+  btnSendAiChat: document.getElementById("btn-send-ai-chat")
 };
 
 // Đồng hồ thời gian thực
@@ -1639,6 +1675,13 @@ function attachTelemetryListeners() {
     stationStream = typeof snap.val() === "string" ? snap.val().trim() : "";
     if (els.camUrl) els.camUrl.placeholder = stationStream || "Địa chỉ luồng MJPEG của ESP32-CAM";
     describeCamera();
+  });
+
+  listen("app_config/gemini_api_key", (snap) => {
+    const val = typeof snap.val() === "string" ? snap.val().trim() : "";
+    syncedGeminiKey = val;
+    if (els.chkSyncGeminiFb && val) els.chkSyncGeminiFb.checked = true;
+    updateGeminiStatusBadge();
   });
 
   // Node dự phòng ở nhánh /sensor (số ít) từ ESP32 hiện tại
@@ -4063,6 +4106,568 @@ function initApkDownloadUI() {
   });
 }
 
+// ===================== 11. DỰ BÁO THỜI TIẾT & CẢNH BÁO MƯA LŨ CHUẨN VIỆT NAM =====================
+const WEATHER_LOCATIONS = {
+  quang_uyen: { name: "Quảng Uyên, Cao Bằng", coords: STATION_COORDS },
+  tp_cao_bang: { name: "TP. Cao Bằng", coords: [22.6657, 106.2579] }
+};
+const WMO_WEATHER_VI = {
+  0: { icon: "☀️", text: "Trời quang, nắng nhẹ", isStorm: false, isHeavyRain: false },
+  1: { icon: "🌤️", text: "Ít mây", isStorm: false, isHeavyRain: false },
+  2: { icon: "⛅", text: "Mây thay đổi", isStorm: false, isHeavyRain: false },
+  3: { icon: "☁️", text: "Nhiều mây", isStorm: false, isHeavyRain: false },
+  45: { icon: "🌫️", text: "Có sương mù", isStorm: false, isHeavyRain: false },
+  48: { icon: "🌫️", text: "Sương mù dày", isStorm: false, isHeavyRain: false },
+  51: { icon: "🌦️", text: "Mưa phùn nhẹ", isStorm: false, isHeavyRain: false },
+  53: { icon: "🌦️", text: "Mưa phùn vừa", isStorm: false, isHeavyRain: false },
+  55: { icon: "🌧️", text: "Mưa phùn dày", isStorm: false, isHeavyRain: false },
+  61: { icon: "🌦️", text: "Mưa nhỏ", isStorm: false, isHeavyRain: false },
+  63: { icon: "🌧️", text: "Mưa vừa", isStorm: false, isHeavyRain: false },
+  65: { icon: "⛈️", text: "Mưa to", isStorm: false, isHeavyRain: true },
+  80: { icon: "🌦️", text: "Mưa rào nhẹ", isStorm: false, isHeavyRain: false },
+  81: { icon: "🌧️", text: "Mưa rào vừa", isStorm: false, isHeavyRain: false },
+  82: { icon: "⛈️", text: "Mưa rào rất to", isStorm: false, isHeavyRain: true },
+  95: { icon: "⛈️", text: "Mưa rào và dông", isStorm: true, isHeavyRain: true },
+  96: { icon: "⛈️", text: "Dông kèm mưa đá nhẹ", isStorm: true, isHeavyRain: true },
+  99: { icon: "🌩️", text: "Dông mạnh kèm mưa đá", isStorm: true, isHeavyRain: true }
+};
+
+let latestWeatherState = null;
+let weatherRefreshTimer = null;
+let lastWeatherDangerNotified = "";
+
+function describeWmoCodeVi(code) {
+  return WMO_WEATHER_VI[Number(code)] || { icon: "🌤️", text: "Thời tiết biến đổi", isStorm: false, isHeavyRain: false };
+}
+
+function evaluateVietnamWeatherAlert(summary, soilPct = 0, isWaterDanger = false) {
+  const rain24h = Number(summary?.rain24h || 0);
+  const maxHourlyRain = Number(summary?.maxHourlyRain || 0);
+  const windMax = Math.max(Number(summary?.windSpeed || 0), Number(summary?.windGusts || 0));
+  const wmo = describeWmoCodeVi(summary?.weatherCode);
+
+  // Phân cấp mưa Việt Nam theo KTTV Quốc gia: 16–50mm mưa vừa, 50–100mm mưa to, >100mm/24h mưa rất to
+  if (
+    rain24h > 100 ||
+    maxHourlyRain >= 25 ||
+    (rain24h >= 50 && (soilPct >= 70 || isWaterDanger)) ||
+    (wmo.isStorm && rain24h >= 50)
+  ) {
+    return {
+      level: "danger",
+      title: "🚨 CẢNH BÁO ĐỎ: Mưa lớn / Nguy cơ cao lũ quét & sạt lở đất",
+      detail: `Dự báo lượng mưa 24h tới ~${rain24h.toFixed(1)} mm (cao nhất ${maxHourlyRain.toFixed(1)} mm/h). Tuyệt đối tránh xa taluy dốc, khe suối và sẵn sàng sơ tán!`,
+      rain24h,
+      maxHourlyRain
+    };
+  }
+  if (
+    rain24h >= 16 ||
+    maxHourlyRain >= 10 ||
+    (rain24h >= 10 && soilPct >= 60) ||
+    wmo.isStorm ||
+    windMax >= 40
+  ) {
+    const tier = rain24h >= 50 ? "Mưa to" : (rain24h >= 16 ? "Mưa vừa" : "Có dông/gió mạnh");
+    return {
+      level: "warn",
+      title: `⚠️ CẢNH BÁO THỜI TIẾT: ${tier} — Theo dõi sát nguy cơ sạt lở`,
+      detail: `Tổng mưa 24h tới ~${rain24h.toFixed(1)} mm • Gió tối đa ${Math.round(windMax)} km/h. Hạn chế đi qua khu vực đất yếu, ngầm tràn.`,
+      rain24h,
+      maxHourlyRain
+    };
+  }
+  return {
+    level: "safe",
+    title: "✅ Thời tiết ổn định — Chưa có cảnh báo mưa lớn tại khu vực",
+    detail: `Tổng mưa 24h tới ~${rain24h.toFixed(1)} mm (< 16 mm theo ngưỡng KTTV). Tiếp tục theo dõi cảm biến đất và mực nước.`,
+    rain24h,
+    maxHourlyRain
+  };
+}
+
+function getSelectedWeatherLocation() {
+  const key = els.selectWeatherLoc?.value || "quang_uyen";
+  if (key === "my_gps") {
+    if (lastUserPos) {
+      return { name: `Vị trí GPS (${lastUserPos.lat.toFixed(3)}, ${lastUserPos.lng.toFixed(3)})`, coords: [lastUserPos.lat, lastUserPos.lng] };
+    }
+    return { name: "Quảng Uyên (mặc định)", coords: STATION_COORDS };
+  }
+  return WEATHER_LOCATIONS[key] || WEATHER_LOCATIONS.quang_uyen;
+}
+
+function formatViDayLabel(dateStr, idx) {
+  if (idx === 0) return "Hôm nay";
+  if (idx === 1) return "Ngày mai";
+  const d = new Date(`${dateStr}T00:00:00+07:00`);
+  const days = ["CN", "T2", "T3", "T4", "T5", "T6", "T7"];
+  return `${days[d.getDay()]} (${dateStr.slice(8, 10)}/${dateStr.slice(5, 7)})`;
+}
+
+function renderVietnamWeatherUI(state) {
+  if (!state) return;
+  const wmo = describeWmoCodeVi(state.weatherCode);
+  if (els.weatherIcon) els.weatherIcon.textContent = wmo.icon;
+  if (els.weatherTemp) els.weatherTemp.textContent = `${Math.round(state.temp)}°C`;
+  if (els.weatherDesc) els.weatherDesc.textContent = `${wmo.text} • ${state.locationName}`;
+  if (els.weatherFeels) els.weatherFeels.textContent = `Cảm giác như ${Math.round(state.feelsLike)}°C`;
+  if (els.weatherHumidity) els.weatherHumidity.textContent = `${Math.round(state.humidity)}%`;
+  if (els.weatherWind) els.weatherWind.textContent = `${Math.round(state.windSpeed)} / giật ${Math.round(state.windGusts)} km/h`;
+  if (els.weatherRainNow) els.weatherRainNow.textContent = `${state.rainNow.toFixed(1)} mm/h`;
+  if (els.weatherRain24h) els.weatherRain24h.textContent = `${state.rain24h.toFixed(1)} mm`;
+  if (els.weatherUpdated) els.weatherUpdated.textContent = `Cập nhật ${state.updatedTimeVi}`;
+
+  const alert = evaluateVietnamWeatherAlert(state, liveState.soil || 0, liveState.water === 1);
+  if (els.weatherAlertBanner) {
+    els.weatherAlertBanner.className = `weather-alert-banner wa-${alert.level}`;
+  }
+  if (els.weatherAlertTitle) els.weatherAlertTitle.textContent = alert.title;
+  if (els.weatherAlertDesc) els.weatherAlertDesc.textContent = alert.detail;
+
+  if (alert.level === "danger" && lastWeatherDangerNotified !== state.updatedDateHour) {
+    lastWeatherDangerNotified = state.updatedDateHour;
+    showPopup(alert.title);
+  }
+
+  if (els.weatherHourly) {
+    els.weatherHourly.replaceChildren();
+    state.hourly.forEach((h) => {
+      const chip = document.createElement("div");
+      chip.className = "weather-hour-chip";
+      const hWmo = describeWmoCodeVi(h.code);
+      const tDiv = document.createElement("div");
+      tDiv.textContent = h.hourLabel;
+      const iDiv = document.createElement("div");
+      iDiv.style.fontSize = "19px";
+      iDiv.textContent = hWmo.icon;
+      const tmpB = document.createElement("b");
+      tmpB.textContent = `${Math.round(h.temp)}°C`;
+      const rainS = document.createElement("small");
+      rainS.textContent = `${h.rainProb}% • ${h.rainMm.toFixed(1)}mm`;
+      chip.append(tDiv, iDiv, tmpB, rainS);
+      els.weatherHourly.appendChild(chip);
+    });
+  }
+
+  if (els.weatherDaily) {
+    els.weatherDaily.replaceChildren();
+    state.daily.forEach((d, idx) => {
+      const card = document.createElement("div");
+      card.className = "weather-day-card";
+      const dWmo = describeWmoCodeVi(d.code);
+
+      const top = document.createElement("div");
+      top.className = "wd-top";
+      const daySpan = document.createElement("span");
+      daySpan.textContent = `${dWmo.icon} ${formatViDayLabel(d.date, idx)}`;
+      const tempSpan = document.createElement("span");
+      tempSpan.className = "wd-temp";
+      tempSpan.textContent = `${Math.round(d.tMin)}° – ${Math.round(d.tMax)}°C`;
+      top.append(daySpan, tempSpan);
+
+      const desc = document.createElement("div");
+      desc.className = "meta";
+      desc.textContent = dWmo.text;
+
+      const rain = document.createElement("div");
+      rain.className = "wd-rain";
+      rain.textContent = `Mưa: ${d.rainSum.toFixed(1)} mm (${d.rainProbMax}%) • Gió ${Math.round(d.windMax)} km/h`;
+
+      card.append(top, desc, rain);
+      els.weatherDaily.appendChild(card);
+    });
+  }
+}
+
+async function fetchVietnamWeather(manual = false) {
+  const loc = getSelectedWeatherLocation();
+  if (els.btnRefreshWeather) els.btnRefreshWeather.disabled = true;
+  if (manual && els.weatherUpdated) els.weatherUpdated.textContent = "Đang tải...";
+  try {
+    const [lat, lng] = loc.coords;
+    const url =
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}` +
+      `&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,rain,weather_code,wind_speed_10m,wind_gusts_10m` +
+      `&hourly=temperature_2m,precipitation_probability,precipitation,weather_code` +
+      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max` +
+      `&timezone=Asia%2FHo_Chi_Minh&forecast_days=4`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+
+    const cur = data.current || {};
+    const hourlyTimes = data.hourly?.time || [];
+    const curHourPrefix = String(cur.time || "").slice(0, 13);
+    let startIdx = hourlyTimes.findIndex((t) => t.startsWith(curHourPrefix));
+    if (startIdx < 0) startIdx = 0;
+
+    const next24 = [];
+    for (let i = startIdx; i < Math.min(startIdx + 24, hourlyTimes.length); i++) {
+      next24.push({
+        hourLabel: hourlyTimes[i].slice(11, 16),
+        temp: Number(data.hourly.temperature_2m?.[i] ?? 0),
+        rainProb: Number(data.hourly.precipitation_probability?.[i] ?? 0),
+        rainMm: Number(data.hourly.precipitation?.[i] ?? 0),
+        code: Number(data.hourly.weather_code?.[i] ?? 0)
+      });
+    }
+
+    const hourlyRain24h = next24.reduce((s, h) => s + h.rainMm, 0);
+    const maxHourlyRain = next24.reduce((m, h) => Math.max(m, h.rainMm), 0);
+    const daily0Rain = Number(data.daily?.precipitation_sum?.[0] ?? 0);
+    const rain24h = Math.max(hourlyRain24h, daily0Rain);
+
+    const daily = (data.daily?.time || []).map((date, idx) => ({
+      date,
+      code: Number(data.daily.weather_code?.[idx] ?? 0),
+      tMax: Number(data.daily.temperature_2m_max?.[idx] ?? 0),
+      tMin: Number(data.daily.temperature_2m_min?.[idx] ?? 0),
+      rainSum: Number(data.daily.precipitation_sum?.[idx] ?? 0),
+      rainProbMax: Number(data.daily.precipitation_probability_max?.[idx] ?? 0),
+      windMax: Number(data.daily.wind_speed_10m_max?.[idx] ?? 0)
+    }));
+
+    latestWeatherState = {
+      locationName: loc.name,
+      temp: Number(cur.temperature_2m ?? 0),
+      feelsLike: Number(cur.apparent_temperature ?? cur.temperature_2m ?? 0),
+      humidity: Number(cur.relative_humidity_2m ?? 0),
+      windSpeed: Number(cur.wind_speed_10m ?? 0),
+      windGusts: Number(cur.wind_gusts_10m ?? 0),
+      rainNow: Number(cur.rain ?? cur.precipitation ?? 0),
+      weatherCode: Number(cur.weather_code ?? 0),
+      rain24h,
+      maxHourlyRain,
+      hourly: next24.slice(0, 10),
+      daily,
+      updatedTimeVi: new Date().toLocaleTimeString("vi-VN"),
+      updatedDateHour: curHourPrefix
+    };
+
+    renderVietnamWeatherUI(latestWeatherState);
+  } catch (err) {
+    console.warn("Open-Meteo lỗi:", err);
+    if (els.weatherAlertTitle) {
+      els.weatherAlertTitle.textContent = "⚠️ Chưa tải được bản tin thời tiết Open-Meteo";
+    }
+    if (els.weatherAlertDesc) {
+      els.weatherAlertDesc.textContent = "Kiểm tra kết nối mạng rồi bấm 🔄 Cập nhật.";
+    }
+  } finally {
+    if (els.btnRefreshWeather) els.btnRefreshWeather.disabled = false;
+  }
+}
+
+function initWeatherForecast() {
+  if (els.selectWeatherLoc) {
+    els.selectWeatherLoc.addEventListener("change", () => fetchVietnamWeather(true));
+  }
+  if (els.btnRefreshWeather) {
+    els.btnRefreshWeather.addEventListener("click", () => fetchVietnamWeather(true));
+  }
+  fetchVietnamWeather(false);
+  clearInterval(weatherRefreshTimer);
+  weatherRefreshTimer = setInterval(() => fetchVietnamWeather(false), 15 * 60 * 1000);
+}
+
+// ===================== 12. TRỢ LÝ CHAT AI GOOGLE GEMINI (KHÔNG DÙNG CLAUDE / SK-) =====================
+const GEMINI_STORAGE_KEY = "pwa_link_gemini_api_key";
+const GEMINI_MODELS = ["gemini-2.5-flash", "gemini-2.0-flash"];
+let localGeminiKey = "";
+let syncedGeminiKey = "";
+const geminiChatHistory = [];
+let geminiBusy = false;
+
+try {
+  const saved = localStorage.getItem(GEMINI_STORAGE_KEY) || "";
+  if (saved && !/^sk-/i.test(saved.trim())) localGeminiKey = saved.trim();
+} catch (_) {}
+
+function getActiveGeminiKey() {
+  const candidate = (syncedGeminiKey || localGeminiKey || "").trim();
+  if (!candidate || /^sk-/i.test(candidate)) return "";
+  return candidate;
+}
+
+function updateGeminiStatusBadge() {
+  if (!els.geminiStatusBadge) return;
+  const hasKey = Boolean(getActiveGeminiKey());
+  els.geminiStatusBadge.textContent = hasKey
+    ? "🟢 Gemini AI đang kết nối"
+    : "⚡ Chế độ trợ lý nội bộ (Admin gắn Gemini Key)";
+}
+
+function buildGeminiSystemPrompt() {
+  const weatherLine = latestWeatherState
+    ? `Thời tiết tại ${latestWeatherState.locationName}: ${Math.round(latestWeatherState.temp)}°C, ${describeWmoCodeVi(latestWeatherState.weatherCode).text}, độ ẩm ${Math.round(latestWeatherState.humidity)}%, mưa hiện tại ${latestWeatherState.rainNow.toFixed(1)} mm/h, dự báo mưa 24h tới ${latestWeatherState.rain24h.toFixed(1)} mm.`
+    : "Chưa có dữ liệu thời tiết Open-Meteo.";
+
+  const sensorLine = espOnline && hasFreshTelemetry
+    ? `Cảm biến trạm: Mực nước=${liveState.water === 1 ? "NGẬP NƯỚC" : "AN TOÀN"}, Độ ẩm đất=${liveState.soil}%, Rung chấn=${Number(liveState.accel || 0).toFixed(2)} m/s², Vật cản=${liveState.dist} cm, AI=${toViStatus(liveState.aiAlert)}.`
+    : "ESP32 hiện đang ngoại tuyến hoặc chưa nhận đủ gói đo từ UNO.";
+
+  const safeList = SAFE_POINTS.map((p) => `${p.name} (${p.note})`).join("; ");
+
+  return [
+    "Bạn là Trợ lý AI Google Gemini chính thức của hệ thống cảnh báo sạt lở & ngập lụt ROBOT PWA-LINK tại Quảng Uyên, Cao Bằng.",
+    "Trả lời bằng tiếng Việt ngắn gọn, rõ ràng, dễ hiểu cho người dân và học sinh/giám khảo KHKT.",
+    "Luôn ưu tiên an toàn tính mạng: khi có nguy cơ sạt lở/ngập lụt nghiêm trọng, nhắc di chuyển tới điểm cao ráo hoặc gọi Cứu hộ 114 / Cấp cứu 115.",
+    `Dữ liệu thực tế hiện tại — ${sensorLine}`,
+    weatherLine,
+    `Điểm sơ tán tham khảo quanh Quảng Uyên: ${safeList}.`
+  ].join("\n");
+}
+
+function buildLocalAiReply(userMessage) {
+  const q = String(userMessage || "").toLowerCase();
+  const weatherAlert = latestWeatherState
+    ? evaluateVietnamWeatherAlert(latestWeatherState, liveState.soil || 0, liveState.water === 1)
+    : null;
+
+  if (/thời tiết|mưa|nắng|nhiệt độ|bão|dự báo/.test(q)) {
+    if (!latestWeatherState) {
+      return "Hiện chưa tải xong bản tin Open-Meteo. Bạn bấm 🔄 Cập nhật ở thẻ Dự báo thời tiết phía trên để xem chi tiết nhé.";
+    }
+    const wmo = describeWmoCodeVi(latestWeatherState.weatherCode);
+    return `🌦️ **Thời tiết tại ${latestWeatherState.locationName}:** ${wmo.icon} ${wmo.text}, **${Math.round(latestWeatherState.temp)}°C**, độ ẩm **${Math.round(latestWeatherState.humidity)}%**, mưa 24h tới ~**${latestWeatherState.rain24h.toFixed(1)} mm**.\n${weatherAlert.title}`;
+  }
+
+  if (/cảm biến|đo|nước|độ ẩm|rung|robot|trạm/.test(q)) {
+    if (!espOnline || !hasFreshTelemetry) {
+      return "📡 Trạm ESP32 hiện chưa gửi gói đo mới lên Firebase. Hãy kiểm tra nguồn Arduino UNO & ESP32-S3 rồi đợi 5 giây.";
+    }
+    return `📊 **Thông số thực tế từ Robot PWA-LINK:**\n• Mực nước: **${liveState.water === 1 ? "NGẬP NƯỚC" : "AN TOÀN"}**\n• Độ ẩm đất: **${liveState.soil}%** (${toViSoilStatus(liveState.soil >= 80, liveState.soil >= 60)})\n• Rung chấn: **${Number(liveState.accel || 0).toFixed(2)} m/s²**\n• Vật cản siêu âm: **${liveState.dist} cm**`;
+  }
+
+  if (/sơ tán|an toàn|điểm|bản đồ|gps|tránh/.test(q)) {
+    const names = SAFE_POINTS.map((p) => `• ${p.icon} **${p.name}**`).join("\n");
+    return `📍 **Các điểm sơ tán an toàn mặc định tại Quảng Uyên:**\n${names}\nBạn có thể bấm nút **📍 Vị trí & gợi ý gần tôi** hoặc **🆘 SOS KHẨN CẤP** để tìm trường học / bệnh viện / UBND trong bán kính 5 km quanh bạn.`;
+  }
+
+  if (/thoát hiểm|kỹ năng|sạt lở|lũ quét|114|115/.test(q)) {
+    return "🛟 **Kỹ năng an toàn khi có nguy cơ sạt lở / lũ quét:**\n1. Lập tức rời khỏi chân taluy, khe suối, nhà có vết nứt tường hoặc nước suối đục bất thường.\n2. Không lội qua ngầm tràn khi nước chảy xiết.\n3. Di chuyển lên điểm cao ráo (trường học, UBND, nhà văn hóa), bấm **🆘 SOS KHẨN CẤP** hoặc gọi ngay **114 / 115**.";
+  }
+
+  return "✨ Mình đang chạy ở **Chế độ Trợ lý nội bộ** (chưa gắn Google Gemini API Key). Bạn có thể hỏi nhanh về **thời tiết/mưa 24h**, **số đo cảm biến**, **điểm sơ tán**, hoặc **kỹ năng thoát hiểm**; hoặc Quản trị viên bấm ⚙️ để dán **Gemini API Key (AIza...)** mở khóa hội thoại AI đầy đủ!";
+}
+
+async function callGeminiChat(userMessage) {
+  const apiKey = getActiveGeminiKey();
+  if (!apiKey) {
+    return { text: buildLocalAiReply(userMessage), fromGemini: false };
+  }
+
+  const contents = [
+    ...geminiChatHistory.slice(-8),
+    { role: "user", parts: [{ text: userMessage }] }
+  ];
+  const payload = {
+    system_instruction: { parts: [{ text: buildGeminiSystemPrompt() }] },
+    contents,
+    generationConfig: { temperature: 0.4, maxOutputTokens: 600 }
+  };
+
+  let lastErr = null;
+  for (const model of GEMINI_MODELS) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = json?.error?.message || `HTTP ${res.status}`;
+        if (res.status === 404) {
+          lastErr = new Error(msg);
+          continue; // Thử model dự phòng tiếp theo
+        }
+        throw new Error(`HTTP_${res.status}: ${msg}`);
+      }
+      const reply = (json.candidates?.[0]?.content?.parts || [])
+        .map((p) => p.text || "")
+        .join("")
+        .trim();
+      if (!reply) throw new Error("Gemini không trả về nội dung.");
+
+      geminiChatHistory.push({ role: "user", parts: [{ text: userMessage }] });
+      geminiChatHistory.push({ role: "model", parts: [{ text: reply }] });
+      if (geminiChatHistory.length > 16) geminiChatHistory.splice(0, geminiChatHistory.length - 16);
+      return { text: reply, fromGemini: true, model };
+    } catch (err) {
+      lastErr = err;
+      if (!String(err?.message || "").includes("404")) break;
+    }
+  }
+
+  const errText = String(lastErr?.message || "");
+  if (errText.includes("HTTP_400") || errText.includes("HTTP_403") || /API key/i.test(errText)) {
+    return {
+      text: `⚠️ Gemini API Key chưa hợp lệ hoặc bị giới hạn quyền. Đang chuyển sang trả lời nội bộ:\n\n${buildLocalAiReply(userMessage)}`,
+      fromGemini: false
+    };
+  }
+  if (errText.includes("HTTP_429")) {
+    return {
+      text: `⏳ Gemini API đang tạm quá tải lượt gọi miễn phí (429). Đang dùng trợ lý nội bộ:\n\n${buildLocalAiReply(userMessage)}`,
+      fromGemini: false
+    };
+  }
+  return {
+    text: `⚠️ Tạm thời không kết nối được Gemini (${errText || "lỗi mạng"}). Trả lời nội bộ:\n\n${buildLocalAiReply(userMessage)}`,
+    fromGemini: false
+  };
+}
+
+function renderFormattedTextSafe(container, rawText) {
+  const lines = String(rawText || "").split("\n");
+  lines.forEach((line, lineIdx) => {
+    const parts = line.split(/(\*\*[^*]+\*\*)/g);
+    parts.forEach((part) => {
+      if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+        const b = document.createElement("strong");
+        b.textContent = part.slice(2, -2);
+        container.appendChild(b);
+      } else {
+        container.appendChild(document.createTextNode(part));
+      }
+    });
+    if (lineIdx < lines.length - 1) {
+      container.appendChild(document.createElement("br"));
+    }
+  });
+}
+
+function appendChatMessage(role, text) {
+  if (!els.aiChatMessages) return null;
+  const div = document.createElement("div");
+  div.className = `chat-msg ${role === "user" ? "chat-msg-user" : "chat-msg-ai"}`;
+  renderFormattedTextSafe(div, text);
+  els.aiChatMessages.appendChild(div);
+  els.aiChatMessages.scrollTop = els.aiChatMessages.scrollHeight;
+  return div;
+}
+
+async function handleSendAiChat(promptText) {
+  const msg = String(promptText || "").trim();
+  if (!msg || geminiBusy) return;
+  geminiBusy = true;
+  if (els.btnSendAiChat) els.btnSendAiChat.disabled = true;
+  if (els.inputAiChat) els.inputAiChat.value = "";
+
+  appendChatMessage("user", msg);
+  const thinkingNode = appendChatMessage("ai", "⏳ Đang suy nghĩ...");
+  try {
+    const result = await callGeminiChat(msg);
+    if (thinkingNode) {
+      thinkingNode.replaceChildren();
+      renderFormattedTextSafe(thinkingNode, result.text);
+      if (els.aiChatMessages) els.aiChatMessages.scrollTop = els.aiChatMessages.scrollHeight;
+    }
+  } finally {
+    geminiBusy = false;
+    if (els.btnSendAiChat) els.btnSendAiChat.disabled = false;
+  }
+}
+
+function initGeminiChat() {
+  updateGeminiStatusBadge();
+  if (els.aiChatMessages && els.aiChatMessages.children.length === 0) {
+    appendChatMessage(
+      "ai",
+      "Xin chào! Mình là **Trợ lý AI Google Gemini** của **PWA-LINK**. Bạn có thể hỏi về **dự báo mưa lũ Việt Nam**, **số đo cảm biến**, **điểm sơ tán** hoặc **kỹ năng thoát hiểm sạt lở**!"
+    );
+  }
+
+  const toggleChat = (open) => {
+    if (!els.aiChatPanel) return;
+    const next = typeof open === "boolean" ? open : !els.aiChatPanel.classList.contains("open");
+    els.aiChatPanel.classList.toggle("open", next);
+    els.btnOpenChat?.setAttribute("aria-expanded", String(next));
+    if (next) els.inputAiChat?.focus();
+  };
+
+  if (els.btnOpenChat) els.btnOpenChat.addEventListener("click", () => toggleChat());
+  if (els.btnCloseChat) els.btnCloseChat.addEventListener("click", () => toggleChat(false));
+
+  if (els.aiChatChips) {
+    els.aiChatChips.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-prompt]");
+      if (!btn) return;
+      handleSendAiChat(btn.getAttribute("data-prompt"));
+    });
+  }
+
+  if (els.aiChatForm) {
+    els.aiChatForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      handleSendAiChat(els.inputAiChat?.value || "");
+    });
+  }
+
+  if (els.btnGeminiSettings) {
+    els.btnGeminiSettings.addEventListener("click", () => {
+      if (!requireAdmin("geminiSettings")) return;
+      if (!els.geminiKeyPanel) return;
+      els.geminiKeyPanel.hidden = !els.geminiKeyPanel.hidden;
+      if (!els.geminiKeyPanel.hidden && els.inputGeminiKey) {
+        els.inputGeminiKey.value = getActiveGeminiKey();
+        if (els.geminiKeyStatus) els.geminiKeyStatus.textContent = "";
+      }
+    });
+  }
+
+  if (els.btnSaveGeminiKey) {
+    els.btnSaveGeminiKey.addEventListener("click", async () => {
+      if (!requireAdmin("saveGeminiKey")) return;
+      const key = String(els.inputGeminiKey?.value || "").trim();
+      if (!key) {
+        if (els.geminiKeyStatus) els.geminiKeyStatus.textContent = "⚠️ Vui lòng dán Gemini API Key (AIza...).";
+        return;
+      }
+      if (/^sk-/i.test(key)) {
+        if (els.geminiKeyStatus) els.geminiKeyStatus.textContent = "❌ Chỉ hỗ trợ Google Gemini API Key (AIza...), không dùng key sk- của Claude!";
+        return;
+      }
+      localGeminiKey = key;
+      try { localStorage.setItem(GEMINI_STORAGE_KEY, key); } catch (_) {}
+
+      if (els.chkSyncGeminiFb?.checked && db) {
+        try {
+          await set(ref(db, "app_config/gemini_api_key"), key);
+          syncedGeminiKey = key;
+          if (els.geminiKeyStatus) els.geminiKeyStatus.textContent = "✅ Đã lưu Key & đồng bộ lên Firebase!";
+        } catch (err) {
+          console.warn("Lưu /app_config/gemini_api_key lỗi:", err);
+          if (els.geminiKeyStatus) els.geminiKeyStatus.textContent = "✅ Đã lưu Key trên máy này (Firebase cần mở quyền /app_config).";
+        }
+      } else if (els.geminiKeyStatus) {
+        els.geminiKeyStatus.textContent = "✅ Đã lưu Gemini API Key trên trình duyệt này!";
+      }
+      updateGeminiStatusBadge();
+    });
+  }
+
+  if (els.btnClearGeminiKey) {
+    els.btnClearGeminiKey.addEventListener("click", async () => {
+      if (!requireAdmin("clearGeminiKey")) return;
+      localGeminiKey = "";
+      syncedGeminiKey = "";
+      if (els.inputGeminiKey) els.inputGeminiKey.value = "";
+      try { localStorage.removeItem(GEMINI_STORAGE_KEY); } catch (_) {}
+      if (db) {
+        try { await remove(ref(db, "app_config/gemini_api_key")); } catch (_) {}
+      }
+      if (els.geminiKeyStatus) els.geminiKeyStatus.textContent = "🗑️ Đã xóa Gemini API Key.";
+      updateGeminiStatusBadge();
+    });
+  }
+}
+
 // Khởi chạy ứng dụng
 initApkDownloadUI();
+initWeatherForecast();
+initGeminiChat();
 initFirebase();
