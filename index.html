@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#081522" />
-  <link rel="manifest" href="manifest.json?v=30" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=30" />
-  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=30" />
-  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=30" />
+  <link rel="manifest" href="manifest.json?v=31" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=31" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=31" />
+  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=31" />
   <title>ROBOT PWA-LINK | Giám sát Sạt lở &amp; Ngập lụt Cao Bằng</title>
 
   <!-- Chart.js cho biểu đồ cảm biến thời gian thực -->
@@ -343,6 +343,20 @@
     #cam-placeholder .ico { width:38px; height:38px; stroke-width:1.4 }
     .ai-panel { padding-top:14px }
     #camera-status[data-live] { color:var(--safe); font-weight:600 }
+    .cam-stage-wrap { display:flex; flex-direction:column; width:100%; }
+    .cam-fs-bar, .cam-fs-footer { display:none; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+    .cam-stage-wrap.cam-fs-active {
+      position:fixed; inset:0; z-index:2500; height:100dvh; background:#040b14;
+      gap:10px;
+      padding:max(10px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(10px,env(safe-area-inset-left));
+    }
+    .cam-stage-wrap.cam-fs-active .cam-fs-bar,
+    .cam-stage-wrap.cam-fs-active .cam-fs-footer { display:flex; flex:none; }
+    .cam-stage-wrap.cam-fs-active .cam-fs-footer button { flex:1 1 120px; min-height:44px; }
+    .cam-stage-wrap.cam-fs-active .cam-viewport {
+      flex:1 1 auto; min-height:0; max-height:none; aspect-ratio:auto; width:100%;
+    }
+    body.cam-fs-open { overflow:hidden; }
 
     /* Chart, Map & Table */
     #map,.chart-box { position:relative; height:clamp(245px,21vw,335px) }
@@ -685,7 +699,7 @@
   <div class="container">
     <header>
       <div class="brand">
-        <img src="icon-192.png?v=30" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
+        <img src="icon-192.png?v=31" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
         <div>
           <h1>ROBOT <span>PWA-LINK</span></h1>
           <div class="sub">Cảnh báo sạt lở và ngập lụt vùng cao</div>
@@ -972,15 +986,27 @@
         <div class="cam-controls">
           <button id="btn-camera-on" class="btn-primary">▶ Bật Camera</button>
           <button id="btn-camera-off" disabled>⏹ Tắt Camera</button>
+          <button id="btn-cam-fullscreen" type="button" title="Mở rộng camera toàn màn hình (xoay ngang/dọc mượt trên điện thoại/iPad/APK)">⛶ Mở rộng</button>
           <span id="camera-status" class="meta" role="status">Đã tắt</span>
         </div>
-        <div class="cam-viewport">
-          <span id="cam-placeholder"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 6h12v12H3zM15 10l6-4v12l-6-4M2 2l20 20"/></svg>Camera đang tắt</span>
-          <img id="esp32-stream-img" crossorigin="anonymous" alt="Hình ảnh trực tiếp từ trạm" />
-          <video id="local-webcam" autoplay playsinline muted></video>
-          <canvas id="ai-bbox-canvas" class="admin-only ai-bbox-canvas"></canvas>
-          <div id="ai-overlay" class="admin-only ai-badge-overlay">AI đang tắt</div>
-          <div id="person-alert-badge" class="admin-only person-badge-overlay" style="display:none;">🚨 Phát hiện người lạ xâm nhập!</div>
+        <div id="cam-stage-wrap" class="cam-stage-wrap">
+          <div class="cam-fs-bar">
+            <span id="cam-fs-overview-pill" class="pill">CHỜ DỮ LIỆU</span>
+            <button id="btn-cam-fs-close" type="button" class="btn-danger">✕ Thoát toàn màn hình</button>
+          </div>
+          <div class="cam-viewport">
+            <span id="cam-placeholder"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M3 6h12v12H3zM15 10l6-4v12l-6-4M2 2l20 20"/></svg>Camera đang tắt</span>
+            <img id="esp32-stream-img" crossorigin="anonymous" alt="Hình ảnh trực tiếp từ trạm" />
+            <video id="local-webcam" autoplay playsinline muted></video>
+            <canvas id="ai-bbox-canvas" class="admin-only ai-bbox-canvas"></canvas>
+            <div id="ai-overlay" class="admin-only ai-badge-overlay">AI đang tắt</div>
+            <div id="person-alert-badge" class="admin-only person-badge-overlay" style="display:none;">🚨 Phát hiện người lạ xâm nhập!</div>
+          </div>
+          <div class="cam-fs-footer admin-only">
+            <button id="btn-fs-toggle-coco" type="button" class="btn-success">🧠 Bật AI Người</button>
+            <button id="btn-fs-toggle-tm" type="button" class="btn-primary">🧠 Bật AI Sạt lở</button>
+            <button id="btn-fs-cam-off" type="button">⏹ Tắt Camera</button>
+          </div>
         </div>
 
         <div class="cam-note" id="cam-mixed-content-note">
@@ -1327,7 +1353,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="firebase.js?v=30"></script>
+  <script type="module" src="firebase.js?v=31"></script>
   <script>
     // Đăng ký Service Worker (chỉ chạy trên HTTPS hoặc localhost) để cài PWA/APK ổn định
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
@@ -1340,7 +1366,7 @@
             location.reload();
           }
         });
-        navigator.serviceWorker.register("sw.js?v=30").then((reg) => {
+        navigator.serviceWorker.register("sw.js?v=31").then((reg) => {
           reg.update().catch(() => {});
         }).catch(() => {});
       });

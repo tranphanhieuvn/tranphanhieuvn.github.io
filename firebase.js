@@ -105,6 +105,14 @@ function pushMedian3(buf, val) {
   return sorted[1];
 }
 
+function normalizeSoilPercent(rawVal) {
+  const n = Number(rawVal);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (n <= 100) return Math.round(n);
+  if (n <= 1023) return Math.round(Math.min(100, (n / 1023) * 100));
+  return Math.round(Math.min(100, (n / 4095) * 100));
+}
+
 let db = null;
 let auth = null;
 let currentUser = null;
@@ -227,6 +235,13 @@ const els = {
   apkPlatformHint: document.getElementById("apk-platform-hint"),
   camOn: document.getElementById("btn-camera-on"),
   camOff: document.getElementById("btn-camera-off"),
+  btnCamFullscreen: document.getElementById("btn-cam-fullscreen"),
+  camStageWrap: document.getElementById("cam-stage-wrap"),
+  camFsOverviewPill: document.getElementById("cam-fs-overview-pill"),
+  btnCamFsClose: document.getElementById("btn-cam-fs-close"),
+  btnFsToggleCoco: document.getElementById("btn-fs-toggle-coco"),
+  btnFsToggleTm: document.getElementById("btn-fs-toggle-tm"),
+  btnFsCamOff: document.getElementById("btn-fs-cam-off"),
   cameraStatus: document.getElementById("camera-status"),
   clock: document.getElementById("live-clock"),
   connBadge: document.getElementById("conn-badge"),
@@ -460,6 +475,7 @@ const alertSpamState = {
   prevVibDanger: false,
   prevAiDanger: false,
   prevStatus: "",
+  vibHighStreak: 0,
   lastDangerKey: "",
   lastDangerPopupMs: 0,
   lastLogMs: 0,
@@ -472,6 +488,7 @@ function resetAlertSpamState() {
   alertSpamState.prevVibDanger = false;
   alertSpamState.prevAiDanger = false;
   alertSpamState.prevStatus = "";
+  alertSpamState.vibHighStreak = 0;
   alertSpamState.lastDangerKey = "";
   alertSpamState.lastDangerPopupMs = 0;
   alertSpamState.lastLogMs = 0;
@@ -597,14 +614,22 @@ function setCardTone(cardEl, tone) {
 }
 
 function setOverview(level, detail) {
-  if (!demoMode && level === "safe" && !["water", "soil", "accel"].every((key) => readings.has(key))) {
+  const uartMissing = typeof lastUartOk !== "undefined" && lastUartOk === false;
+  if (!demoMode && level === "safe" && (uartMissing || !["water", "soil", "accel"].every((key) => readings.has(key)))) {
     level = "wait";
-    detail = "Chưa đủ số đo nước, độ ẩm đất và rung chấn.";
+    detail = uartMissing
+      ? "ESP32 chưa nhận dữ liệu từ Arduino UNO (uart_ok=false)."
+      : "Chưa đủ số đo nước, độ ẩm đất và rung chấn.";
   }
   const titles = { safe: "AN TOÀN", warn: "CHÚ Ý", danger: "NGUY HIỂM", wait: "CHỜ DỮ LIỆU" };
   els.overview.dataset.level = level;
   if (els.overviewTitle.textContent !== titles[level]) els.overviewTitle.textContent = titles[level];
   els.overviewDetail.textContent = (demoMode ? "Mô phỏng · " : "") + detail;
+  if (els.camFsOverviewPill) {
+    const toneClass = level === "danger" ? "pill-offline" : (level === "warn" ? "pill-demo" : (level === "safe" ? "pill-online" : ""));
+    els.camFsOverviewPill.className = toneClass ? `pill ${toneClass}` : "pill";
+    els.camFsOverviewPill.textContent = titles[level];
+  }
 }
 
 function setFusionChip(chipEl, state, label) {
@@ -623,6 +648,8 @@ function evaluateMultiSensorFusion(params) {
     vibOk,
     hasRobotAccel,
     isVibDanger,
+    vibHighStreak = 0,
+    isCollapseConfirmed = false,
     isAiDanger,
     aiNote,
     dist,
@@ -638,19 +665,18 @@ function evaluateMultiSensorFusion(params) {
   const rainNow = wState ? Number(wState.rainNow || 0) : 0;
   const hasWeather = Boolean(wState);
 
-  // 1. Trọng số chuẩn hóa từng kênh (0 - 100)
+  // 1. Trọng số chuẩn hóa từng kênh (0 - 100) — khớp chặt quy tắc kết luận KHKT
   const wPts = isWaterDanger ? 75 : 0;
   let sPts = 0;
-  if (soil >= 85) sPts = 72;
-  else if (soil >= 80 || isSoilDanger) sPts = 56;
-  else if (soil >= 60 || isSoilWarn) sPts = 32;
+  if (soil >= 80 || isSoilDanger) sPts = 72;
+  else if (soil >= 60 || isSoilWarn) sPts = 36;
   else if (soil >= 45) sPts = 12;
 
   let vPts = 0;
   if (vibOk) {
-    if ((!hasRobotAccel && isVibDanger) || accel >= 3.0) vPts = 75;
-    else if (accel >= 2.2 || isVibDanger) vPts = 52;
-    else if (accel >= 1.2) vPts = 26;
+    if (isCollapseConfirmed || (!hasRobotAccel && isVibDanger)) vPts = 75;
+    else if (accel > 2.5) vPts = 48; // Đợi đủ 3 mẫu liên tiếp mới xác nhận sập gầm
+    else if (accel >= 1.2 || isVibDanger) vPts = 32;
     else if (accel >= 0.7) vPts = 10;
   }
 
@@ -665,7 +691,7 @@ function evaluateMultiSensorFusion(params) {
   const activeSignals = [
     isWaterDanger,
     soil >= 55 || isSoilWarn || isSoilDanger,
-    (vibOk && accel >= 1.0) || isVibDanger,
+    (vibOk && accel >= 1.0) || isVibDanger || isCollapseConfirmed,
     isAiDanger || pendingCam,
     rain24h >= 40 || rainNow >= 5
   ].filter(Boolean).length;
@@ -674,23 +700,22 @@ function evaluateMultiSensorFusion(params) {
   const score = Math.min(100, wPts + sPts + vPts + rPts + aPts + synergyPts);
 
   const dangerReasons = [];
-  if (isWaterDanger) dangerReasons.push("Ngập nước tại trạm");
-  if (soil >= 85 || (isSoilDanger && score >= 70)) dangerReasons.push(`Đất bão hòa (${soil}%)`);
+  if (isWaterDanger) dangerReasons.push("Ngập nước");
+  if (soil >= 80 || isSoilDanger) dangerReasons.push(`Đất bão hòa (${soil}%)`);
   else if (soil >= 60 && score >= 70) dangerReasons.push(`Đất ẩm cao (${soil}%)`);
-  if ((vibOk && accel >= 2.2 && score >= 70) || (!hasRobotAccel && isVibDanger)) {
-    dangerReasons.push(hasRobotAccel ? `Rung chấn mạnh (${accel.toFixed(2)} m/s²)` : "Rung chấn mạnh");
+  if (isCollapseConfirmed || (!hasRobotAccel && isVibDanger)) {
+    dangerReasons.push(hasRobotAccel ? `Sập gầm xác nhận (${accel.toFixed(2)} m/s²)` : "Rung chấn/Sập gầm mạnh");
   } else if (vibOk && accel >= 1.2 && score >= 70) {
     dangerReasons.push(`Rung chấn (${accel.toFixed(2)} m/s²)`);
   }
-  if (isAiDanger) dangerReasons.push(aiNote || "Camera AI / Trạm xác nhận nguy hiểm");
+  if (isAiDanger) dangerReasons.push(aiNote || "AI xác nhận nguy hiểm");
   if ((rain24h >= 50 || rainNow >= 10) && score >= 70) dangerReasons.push(`Mưa lớn (${rain24h.toFixed(0)} mm/24h)`);
 
   const warnReasons = [];
-  if (pendingCam && !isAiDanger) warnReasons.push(`${pendingNote || "Camera AI nghi ngờ"} (lọc báo giả do cảm biến ổn định)`);
-  if (soil >= 80 && score < 70) warnReasons.push(`Đất chớm bão hòa (${soil}%, chưa có rung/ngập)`);
-  else if (isSoilWarn || (soil >= 60 && score < 70)) warnReasons.push(`Độ ẩm đất cao (${soil}%)`);
+  if (pendingCam && !isAiDanger) warnReasons.push(`${pendingNote || "Camera AI nghi ngờ"} (chờ cảm biến xác nhận)`);
+  if (soil >= 60 && soil < 80) warnReasons.push(`Độ ẩm đất cao (${soil}%)`);
   if (!vibOk) warnReasons.push("Tạm khóa đo rung khi xe chạy");
-  else if (accel >= 2.2 && score < 70) warnReasons.push(`Rung cục bộ (${accel.toFixed(2)} m/s² trên nền đất khô)`);
+  else if (accel > 2.5 && !isCollapseConfirmed) warnReasons.push(`Rung mạnh ${accel.toFixed(2)} m/s² (chờ xác nhận ${vibHighStreak}/3)`);
   else if (accel >= 1.2 && score < 70) warnReasons.push(`Rung chấn nhẹ (${accel.toFixed(2)} m/s²)`);
   if (rain24h >= 30 && score < 70) warnReasons.push(`Dự báo mưa ${rain24h.toFixed(0)} mm/24h`);
   if (dist < 25) warnReasons.push(`Vật cản gần (${dist} cm)`);
@@ -698,23 +723,23 @@ function evaluateMultiSensorFusion(params) {
   let level = "safe";
   let status = "SAFE";
   let detail = `Hợp nhất đa kênh ổn định (Chỉ số rủi ro ${score}/100). Chưa phát hiện dấu hiệu sạt lở hay ngập lụt.`;
-  let formulaNote = `✅ Đồng thuận An toàn (${score}/100): Mực nước, Độ ẩm đất, Rung chấn LSM6DS3 và Camera AI đều nằm trong ngưỡng ổn định.`;
+  let formulaNote = `Lý do kết luận / Tổ hợp cảnh báo: Đồng thuận An toàn (${score}/100) — Nước, Đất, Rung chấn và Camera AI đều bình thường.`;
 
   if (score >= 70) {
     level = "danger";
     status = "DANGER";
-    const prefix = activeSignals >= 2 ? `Đồng thuận ${activeSignals} kênh (${score}/100): ` : `Mức khẩn cấp (${score}/100): `;
-    detail = prefix + (dangerReasons.join(" + ") || "Xác nhận nguy cơ thiên tai cao.");
-    formulaNote = activeSignals >= 2
-      ? `🚨 Cộng hưởng ${activeSignals} kênh (${score}/100 ≥ 70): ${dangerReasons.join(" + ")} → Kết luận NGUY HIỂM độ tin cậy cao!`
-      : `🚨 Vượt ngưỡng nguy hiểm trực tiếp (${score}/100 ≥ 70): ${dangerReasons.join(" · ") || "Trạm báo khẩn cấp"} → Kích hoạt cảnh báo!`;
+    const comboText = dangerReasons.join(" + ") || "Xác nhận nguy cơ thiên tai cao.";
+    detail = activeSignals >= 2
+      ? `Tổ hợp ${activeSignals} kênh (${score}/100): ${comboText}`
+      : `Mức khẩn cấp (${score}/100): ${comboText}`;
+    formulaNote = `Lý do kết luận / Tổ hợp cảnh báo (${score}/100 ≥ 70): ${comboText}`;
   } else if (score >= 30 || warnReasons.length > 0) {
     level = "warn";
     status = "WARNING";
     detail = `Chỉ số rủi ro ${score}/100 · ` + (warnReasons.join(" · ") || "Cần theo dõi thêm các kênh cảm biến.");
     formulaNote = pendingCam && !isAiDanger
-      ? `🛡️ Đã chặn báo động giả (${score}/100 < 70): ${pendingNote || "Camera AI nghi ngờ"} nhưng Nước/Đất/Rung đều bình thường → Giữ mức CHÚ Ý, không hú còi.`
-      : `⚠️ Cảnh báo sớm (${score}/100): Tín hiệu đơn lẻ chưa đủ ngưỡng cộng hưởng kết luận thảm họa — tiếp tục giám sát chéo 4 kênh.`;
+      ? `Lý do kết luận / Tổ hợp cảnh báo (${score}/100 < 70): Đã lọc báo động giả — ${pendingNote || "Camera AI nghi ngờ"} nhưng cảm biến vật lý ổn định → CHÚ Ý.`
+      : `Lý do kết luận / Tổ hợp cảnh báo (${score}/100): ${warnReasons.join(" + ")} → CHÚ Ý theo dõi.`;
   }
 
   return {
@@ -803,13 +828,14 @@ function renderTelemetry(data) {
   const waterStatus = String(data.waterStatus || (rawWater === 1 ? "DANGER" : "SAFE")).toUpperCase();
 
   const rawSoil = Number(data.soil ?? 0);
-  const soil = rawSoil > 100
-    ? Math.round(Math.min(100, Math.max(0, (rawSoil / 4095) * 100)))
-    : Math.round(Math.max(0, rawSoil));
+  const soil = typeof normalizeSoilPercent === "function"
+    ? normalizeSoilPercent(rawSoil)
+    : (rawSoil > 100 ? Math.round(Math.min(100, Math.max(0, (rawSoil / 4095) * 100))) : Math.round(Math.max(0, rawSoil)));
   const hasSoilStatus = Boolean(data.hasSoilStatus || data.soilStatus);
   const soilStatus = String(data.soilStatus || (soil >= 80 ? "DANGER" : (soil >= 60 ? "WARNING" : "SAFE"))).toUpperCase();
 
   const aiAlert = String(data.aiAlert || "NO DANGER").toUpperCase();
+  const aiNoteRawSafe = String(data.aiNote || "").trim();
   const accel = Number(data.accel || 0);
   const vibOk = data.vib_ok !== false;
   const dist = Number(data.dist ?? 999);
@@ -817,11 +843,17 @@ function renderTelemetry(data) {
   const moving = data.moving !== undefined ? Boolean(data.moving) : (mode === "AUTO");
   const vibrationStatus = String(data.vibrationStatus || "").toUpperCase();
 
+  if (vibOk && accel > 2.5) alertSpamState.vibHighStreak = (alertSpamState.vibHighStreak || 0) + 1;
+  else alertSpamState.vibHighStreak = 0;
+
   const isWaterDanger = hasWaterStatus ? (waterStatus === "DANGER") : (rawWater === 1);
   const isSoilDanger = hasSoilStatus ? (soilStatus === "DANGER") : (soil >= 80);
   const isSoilWarn = hasSoilStatus ? (soilStatus === "WARNING" || soilStatus === "HIGH") : (soil >= 60);
   const isAiDanger = aiAlert === "DANGER";
-  const isVibDanger = data.hasRobotAccel ? (vibOk && accel >= 2.5) : (vibrationStatus === "DANGER");
+  const isVibDanger = data.hasRobotAccel ? (vibOk && accel > 2.5) : (vibrationStatus === "DANGER");
+  const isCollapseConfirmed = (alertSpamState.vibHighStreak >= 3)
+    || (!data.hasRobotAccel && vibrationStatus === "DANGER")
+    || (isAiDanger && /sập gầm|sap gam/i.test(aiNoteRawSafe));
 
   const measuredWater = Boolean(demoMode || readings.has("water") || data.hasWaterStatus);
   const measuredSoil = Boolean(demoMode || readings.has("soil") || data.hasSoilStatus);
@@ -836,8 +868,10 @@ function renderTelemetry(data) {
     vibOk,
     hasRobotAccel: Boolean(data.hasRobotAccel),
     isVibDanger,
+    vibHighStreak: alertSpamState.vibHighStreak,
+    isCollapseConfirmed,
     isAiDanger,
-    aiNote: sanitizeViText(String(data.aiNote || "").trim()),
+    aiNote: sanitizeViText(aiNoteRawSafe),
     dist,
     measuredWater,
     measuredSoil,
@@ -1052,6 +1086,7 @@ function renderTelemetry(data) {
       water: measuredWater ? viWater : "--",
       dist: (demoMode || readings.has("dist")) ? dist : "--",
       riskScore: fusion.score,
+      signature: logSignature,
       status,
       statusVi
     });
@@ -1067,14 +1102,34 @@ function renderTelemetry(data) {
 }
 
 function appendLogRow(entry) {
-  experimentLogs.unshift(entry);
-  if (experimentLogs.length > 100) experimentLogs.pop();
-
   const statusVi = entry.statusVi || toViStatus(entry.status);
   const soilText = typeof entry.soil === "number" && Number.isFinite(entry.soil)
     ? `${entry.soil}%`
     : (entry.soil ? String(entry.soil) : "--");
   const tagClass = entry.status === "DANGER" ? "tag-danger" : (entry.status === "WARNING" ? "tag-warn" : "tag-safe");
+
+  // Gộp dòng liên tiếp nếu cùng trạng thái/tổ hợp cảnh báo để bảng lịch sử không bị spam
+  if (
+    entry.signature
+    && experimentLogs.length > 0
+    && experimentLogs[0].signature === entry.signature
+    && els.logTbody.firstElementChild
+  ) {
+    const mergedCount = (experimentLogs[0].count || 1) + 1;
+    Object.assign(experimentLogs[0], entry, { count: mergedCount });
+    els.logTbody.firstElementChild.innerHTML = `
+      <td>${entry.time} (×${mergedCount})</td>
+      <td>${soilText}</td>
+      <td>${entry.accel}</td>
+      <td>${entry.water}</td>
+      <td><span class="tag ${tagClass}">${statusVi}</span></td>
+    `;
+    return;
+  }
+
+  experimentLogs.unshift({ ...entry, count: 1 });
+  if (experimentLogs.length > 100) experimentLogs.pop();
+
   const tr = document.createElement("tr");
   tr.innerHTML = `
     <td>${entry.time}</td>
@@ -1908,7 +1963,7 @@ function attachTelemetryListeners() {
       readings.add("soil");
       const raw = Number(snap.val());
       liveState.soilRaw = raw;
-      liveState.soil = pushMedian3(soilSampleBuf, raw);
+      liveState.soil = pushMedian3(soilSampleBuf, normalizeSoilPercent(raw));
       scheduleTelemetryRender();
     }
   });
@@ -2036,7 +2091,7 @@ function attachTelemetryListeners() {
       if (val.soil !== undefined) {
         const rawSoil = Number(val.soil);
         liveState.soilRaw = rawSoil;
-        liveState.soil = pushMedian3(soilSampleBuf, rawSoil);
+        liveState.soil = pushMedian3(soilSampleBuf, normalizeSoilPercent(rawSoil));
         liveState.hasSoilStatus = false;
         liveState.soilStatus = liveState.soil >= 80 ? "DANGER" : (liveState.soil >= 60 ? "WARNING" : "SAFE");
       }
@@ -3728,7 +3783,19 @@ function isAnyAiRunning() {
   return cocoRunning || tmRunning;
 }
 
+function syncCameraFsButtons() {
+  if (els.btnFsToggleCoco) {
+    els.btnFsToggleCoco.textContent = cocoRunning ? "⏹️ Tắt AI Người" : "🧠 Bật AI Người";
+    els.btnFsToggleCoco.className = cocoRunning ? "btn-danger" : "btn-success";
+  }
+  if (els.btnFsToggleTm) {
+    els.btnFsToggleTm.textContent = tmRunning ? "⏹️ Tắt AI Sạt lở" : "🧠 Bật AI Sạt lở";
+    els.btnFsToggleTm.className = tmRunning ? "btn-danger" : "btn-primary";
+  }
+}
+
 function updateAiModeStatusLabel() {
+  syncCameraFsButtons();
   if (!els.aiModelStatus) return;
   if (cocoRunning && tmRunning) {
     els.aiModelStatus.textContent = "Đang chạy SONG SONG: COCO-SSD (Người) + Teachable Machine (Sạt lở/Ngập)";
@@ -4403,6 +4470,33 @@ async function startCamera(mode = "auto") {
 
 els.camOn.addEventListener("click", () => startCamera());
 els.camOff.addEventListener("click", () => stopCamera());
+
+function openCameraFullscreen() {
+  if (!els.camStageWrap) return;
+  els.camStageWrap.classList.add("cam-fs-active");
+  document.body.classList.add("cam-fs-open");
+  syncCameraFsButtons();
+  clearAiOverlayCanvas();
+}
+function closeCameraFullscreen() {
+  if (!els.camStageWrap) return;
+  els.camStageWrap.classList.remove("cam-fs-active");
+  document.body.classList.remove("cam-fs-open");
+  clearAiOverlayCanvas();
+}
+if (els.btnCamFullscreen) els.btnCamFullscreen.addEventListener("click", openCameraFullscreen);
+if (els.btnCamFsClose) els.btnCamFsClose.addEventListener("click", closeCameraFullscreen);
+if (els.btnFsToggleCoco) els.btnFsToggleCoco.addEventListener("click", () => { if (requireAdmin("fsCoco")) els.btnLoadAi?.click(); });
+if (els.btnFsToggleTm) els.btnFsToggleTm.addEventListener("click", () => { if (requireAdmin("fsTm")) els.btnLoadTmAi?.click(); });
+if (els.btnFsCamOff) els.btnFsCamOff.addEventListener("click", () => stopCamera());
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && els.camStageWrap?.classList.contains("cam-fs-active")) closeCameraFullscreen();
+});
+const handleCamOrientationResize = () => {
+  if (els.camStageWrap?.classList.contains("cam-fs-active")) clearAiOverlayCanvas();
+};
+window.addEventListener("resize", handleCamOrientationResize);
+window.addEventListener("orientationchange", handleCamOrientationResize);
 els.camUrl.addEventListener("input", describeCamera);
 document.getElementById("btn-connect-cam").addEventListener("click", () => startCamera("station"));
 document.getElementById("btn-use-webcam").addEventListener("click", () => startCamera("webcam"));
@@ -5607,6 +5701,13 @@ function initNetworkResilience() {
   };
   window.addEventListener("online", syncNetBanner);
   window.addEventListener("offline", syncNetBanner);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      syncNetBanner();
+      if (!demoMode) scheduleTelemetryRender();
+      requestAnimationFrame(() => { map?.invalidateSize(); sensorChart?.resize(); });
+    }
+  });
   syncNetBanner();
 }
 
