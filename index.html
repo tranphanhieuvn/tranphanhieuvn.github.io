@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#081522" />
-  <link rel="manifest" href="manifest.json?v=14" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=14" />
-  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=14" />
-  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=14" />
+  <link rel="manifest" href="manifest.json?v=16" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=16" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=16" />
+  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=16" />
   <title>ROBOT PWA-LINK | Giám sát Sạt lở &amp; Ngập lụt Cao Bằng</title>
 
   <!-- Chart.js cho biểu đồ cảm biến thời gian thực -->
@@ -47,6 +47,32 @@
     body.role-user .analytics-grid { order:6 }
     body.role-user .cockpit-grid { order:7; grid-template-columns:minmax(0,1fr) }
     .history-section { order:8; margin-top:var(--gap) }
+    .install-section { order:9; margin-top:var(--gap) }
+    .apk-header-wrap { display:flex; flex-direction:column; align-items:center; gap:3px }
+    .btn-apk {
+      display:inline-flex; align-items:center; justify-content:center; gap:7px;
+      min-height:40px; padding:9px 14px; border-radius:11px; text-decoration:none;
+      font:650 13px/1.35 "Segoe UI",system-ui,-apple-system,sans-serif; color:#fff;
+      background:linear-gradient(135deg,#059669,#0d9488); border:1px solid #34d399;
+      box-shadow:0 4px 14px rgba(16,185,129,0.22); transition:filter .15s,transform .15s,box-shadow .15s;
+      touch-action:manipulation; white-space:nowrap;
+    }
+    .btn-apk:hover { filter:brightness(1.12); box-shadow:0 6px 18px rgba(16,185,129,0.32) }
+    .btn-apk:active { transform:translateY(1px) }
+    .apk-meta { font-size:11px; color:var(--muted); line-height:1.2 }
+    .install-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:4px }
+    .install-box {
+      padding:14px; border-radius:14px;
+      background:rgba(15,23,42,0.68); border:1px solid rgba(148,163,184,0.2);
+      display:flex; flex-direction:column; gap:8px; align-items:flex-start;
+    }
+    .install-box strong { font-size:14px; color:#f0f7ff }
+    .install-box .meta { margin:0; line-height:1.5 }
+    .install-note {
+      margin-top:12px; padding:10px 12px; border-radius:10px;
+      background:rgba(14,165,233,0.1); border:1px solid rgba(56,189,248,0.28);
+      font-size:12.5px; color:#bae6fd; line-height:1.45;
+    }
     header,.connections,.header-actions,.brand,.tools,.station strong,.card-header,.card-header>span,button {
       display:flex; align-items:center; gap:10px;
     }
@@ -402,8 +428,12 @@
     @media(max-width:740px) {
       body { padding:0 12px 92px; --gap:10px }
       header { display:flex; justify-content:space-between; padding:13px 0 }
-      .header-actions { flex:1 0 100%; gap:8px }
-      .header-actions button { flex:1 1 130px; font-size:12.5px; padding:8px 10px }
+      .header-actions { flex:1 0 100%; gap:8px; flex-wrap:wrap }
+      .header-actions button,.header-actions .apk-header-wrap { flex:1 1 130px; font-size:12.5px }
+      .header-actions button { padding:8px 10px }
+      .btn-apk { width:100%; padding:8px 10px; font-size:12.5px }
+      .apk-ext { display:none }
+      .install-grid { grid-template-columns:1fr }
       .brand img { width:44px; height:44px }
       h1 { font-size:18.5px }
       .sub { font-size:12px }
@@ -448,7 +478,7 @@
   <div class="container">
     <header>
       <div class="brand">
-        <img src="icon-192.png?v=14" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
+        <img src="icon-192.png?v=16" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
         <div>
           <h1>ROBOT <span>PWA-LINK</span></h1>
           <div class="sub">Cảnh báo sạt lở và ngập lụt vùng cao</div>
@@ -460,6 +490,10 @@
       </div>
       <div class="header-actions">
         <button id="btn-toggle-voice" class="btn-success" aria-pressed="true">🔊 Giọng nói bật</button>
+        <div id="apk-header-wrap" class="apk-header-wrap">
+          <a id="btn-download-apk" href="./PWA-LINK.apk" download="PWA-LINK.apk" class="btn-apk" title="Tải APK để cài lên điện thoại Android.">📥 <span>Tải ứng dụng Android <span class="apk-ext">(APK)</span></span></a>
+          <span class="apk-meta">Phiên bản 1.0.0 • ~1.8 MB</span>
+        </div>
         <button id="btn-admin-login" class="btn-primary" aria-haspopup="dialog">🔐 Đăng nhập Quản trị</button>
         <button id="btn-logout" class="admin-only">Đăng xuất</button>
       </div>
@@ -715,6 +749,29 @@
         </div>
       </div>
     </section>
+
+    <!-- Cài đặt ứng dụng trên điện thoại (hiển thị cho Khách & Admin; tự ẩn khi mở từ APK/PWA standalone) -->
+    <section id="install-app-section" class="install-section" aria-label="Cài đặt ứng dụng PWA-LINK">
+      <div class="card">
+        <div class="card-header">
+          <span>📱 Cài đặt PWA-LINK trên điện thoại</span>
+          <small>Dùng miễn phí • Không cần đăng nhập</small>
+        </div>
+        <div class="install-grid">
+          <div class="install-box">
+            <strong>🤖 Điện thoại Android</strong>
+            <p class="meta">Tải trực tiếp file cài đặt chính thức (Phiên bản 1.0.0 • ~1.8 MB).</p>
+            <a id="btn-download-apk-card" href="./PWA-LINK.apk" download="PWA-LINK.apk" class="btn-apk" title="Tải APK để cài lên điện thoại Android.">📥 Tải ứng dụng Android (APK)</a>
+            <div id="apk-platform-hint" class="meta">Tải file về máy rồi mở để cài đặt trực tiếp.</div>
+          </div>
+          <div class="install-box">
+            <strong>🍎 iPhone / iPad (iOS)</strong>
+            <p class="meta">iOS không cài được file APK. Mở trang bằng <strong>Safari</strong> → bấm biểu tượng <strong>Chia sẻ (⬆️)</strong> → chọn <strong>“Thêm vào MH chính”</strong> để dùng như ứng dụng thật.</p>
+          </div>
+        </div>
+        <div class="install-note">🔄 <strong>Tự động cập nhật:</strong> APK sẽ tự động cập nhật giao diện và tính năng khi web PWA-LINK cập nhật.</div>
+      </div>
+    </section>
   </div>
 
   <!-- NÚT SOS KHẨN CẤP -->
@@ -797,7 +854,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="firebase.js?v=14"></script>
+  <script type="module" src="firebase.js?v=16"></script>
   <script>
     // Đăng ký Service Worker (chỉ chạy trên HTTPS hoặc localhost) để cài PWA/APK ổn định
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
@@ -810,7 +867,7 @@
             location.reload();
           }
         });
-        navigator.serviceWorker.register("sw.js?v=14").then((reg) => {
+        navigator.serviceWorker.register("sw.js?v=16").then((reg) => {
           reg.update().catch(() => {});
         }).catch(() => {});
       });

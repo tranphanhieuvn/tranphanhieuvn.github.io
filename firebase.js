@@ -146,6 +146,11 @@ const els = {
   sosState: document.getElementById("sos-state"),
   btnAdminLogin: document.getElementById("btn-admin-login"),
   btnCloseAuth: document.getElementById("btn-close-auth"),
+  apkHeaderWrap: document.getElementById("apk-header-wrap"),
+  btnDownloadApk: document.getElementById("btn-download-apk"),
+  btnDownloadApkCard: document.getElementById("btn-download-apk-card"),
+  installAppSection: document.getElementById("install-app-section"),
+  apkPlatformHint: document.getElementById("apk-platform-hint"),
   camOn: document.getElementById("btn-camera-on"),
   camOff: document.getElementById("btn-camera-off"),
   cameraStatus: document.getElementById("camera-status"),
@@ -3295,5 +3300,65 @@ async function runAiLoop(version = aiVersion) {
   setTimeout(() => runAiLoop(version), 380);
 }
 
+// ===================== 10. TẢI ỨNG DỤNG ANDROID (APK) & NHẬN DIỆN NỀN TẢNG =====================
+function detectClientPlatform() {
+  const ua = navigator.userAgent || "";
+  const platform = navigator.platform || "";
+  const maxTouchPoints = navigator.maxTouchPoints || 0;
+  const isStandalone = Boolean(
+    (typeof window.matchMedia === "function" && window.matchMedia("(display-mode: standalone)").matches) ||
+    window.navigator?.standalone === true
+  );
+  const isIos = /iPad|iPhone|iPod/i.test(ua) || (platform === "MacIntel" && maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isDesktop = !isIos && !isAndroid;
+  return { isStandalone, isIos, isAndroid, isDesktop };
+}
+
+function initApkDownloadUI() {
+  const { isStandalone, isIos, isAndroid } = detectClientPlatform();
+  if (isStandalone) {
+    if (els.apkHeaderWrap) {
+      els.apkHeaderWrap.hidden = true;
+      els.apkHeaderWrap.style.display = "none";
+    }
+    if (els.installAppSection) {
+      els.installAppSection.hidden = true;
+      els.installAppSection.style.display = "none";
+    }
+    return;
+  }
+
+  const iosInstruction = "Trên iPhone/iPad, bấm biểu tượng Chia sẻ (⬆️) trên Safari → chọn ‘Thêm vào MH chính’ để cài ứng dụng.";
+  const androidInstruction = "Nếu trình duyệt báo không cho cài, vào Cài đặt → Bảo mật → cho phép cài ứng dụng từ nguồn không xác định (hoặc “Cài đặt ứng dụng không rõ nguồn gốc”).";
+  const desktopTooltip = "Tải APK để cài lên điện thoại Android.";
+
+  const buttons = [els.btnDownloadApk, els.btnDownloadApkCard].filter(Boolean);
+  if (isIos && els.apkPlatformHint) {
+    els.apkPlatformHint.textContent = iosInstruction;
+  } else if (isAndroid && els.apkPlatformHint) {
+    els.apkPlatformHint.textContent = "Bấm tải PWA-LINK.apk, mở file vừa tải và cho phép cài đặt nguồn không xác định nếu được hỏi.";
+  }
+
+  buttons.forEach((btn) => {
+    if (!isIos && !isAndroid) {
+      btn.title = desktopTooltip;
+    }
+    btn.addEventListener("click", (e) => {
+      if (isIos) {
+        e.preventDefault();
+        showPopup("📱 " + iosInstruction);
+        return;
+      }
+      if (isAndroid) {
+        setTimeout(() => showPopup("📥 Đang tải PWA-LINK.apk! " + androidInstruction), 500);
+        return;
+      }
+      showPopup("💻 Đang tải PWA-LINK.apk — " + desktopTooltip);
+    });
+  });
+}
+
 // Khởi chạy ứng dụng
+initApkDownloadUI();
 initFirebase();

@@ -1,16 +1,16 @@
 /* ROBOT PWA-LINK — Service Worker tối giản (cho PWA/APK)
  * - Chỉ cache các file giao diện cùng origin (network-first: luôn lấy bản mới nhất khi có mạng).
- * - KHÔNG chặn Firebase, CDN, OSRM, tile bản đồ, luồng camera hoặc /.well-known/assetlinks.json (đi thẳng ra mạng).
+ * - KHÔNG chặn Firebase, CDN, OSRM, tile bản đồ, luồng camera, file .apk hoặc /.well-known/assetlinks.json (đi thẳng ra mạng).
  */
-const CACHE_NAME = "pwa-link-v15";
+const CACHE_NAME = "pwa-link-v16";
 const SHELL_PATHS = ["", "index.html", "firebase.js", "manifest.json", "icon-192.png", "icon-512.png"];
 const SHELL = [
   "./",
   "./index.html",
-  "./firebase.js?v=14",
-  "./manifest.json?v=14",
-  "./icon-192.png?v=14",
-  "./icon-512.png?v=14"
+  "./firebase.js?v=16",
+  "./manifest.json?v=16",
+  "./icon-192.png?v=16",
+  "./icon-512.png?v=16"
 ];
 const BASE_PATHNAME = new URL("./", self.location.href).pathname;
 const ALLOWED_PATHNAMES = new Set(SHELL_PATHS.map((p) => BASE_PATHNAME + p));
@@ -34,7 +34,7 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
-  if (url.pathname.includes("/.well-known/")) return;
+  if (url.pathname.includes("/.well-known/") || url.pathname.endsWith(".apk")) return;
   if (url.origin !== self.location.origin || !ALLOWED_PATHNAMES.has(url.pathname)) return;
 
   event.respondWith(
