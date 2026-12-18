@@ -1679,8 +1679,18 @@ function attachTelemetryListeners() {
   });
 
   listen("esp_cam/stream_url", (snap) => {
+    const prevStream = stationStream;
     stationStream = typeof snap.val() === "string" ? snap.val().trim() : "";
-    if (els.camUrl) els.camUrl.placeholder = stationStream || "Địa chỉ luồng MJPEG của ESP32-CAM";
+    if (els.camUrl) {
+      els.camUrl.placeholder = stationStream || "Địa chỉ luồng MJPEG/HTTPS của ESP32-CAM";
+      const curVal = els.camUrl.value.trim();
+      if (
+        /^https:\/\//i.test(stationStream)
+        && (!curVal || curVal === prevStream || (isHttps && /^http:/i.test(curVal)))
+      ) {
+        els.camUrl.value = stationStream;
+      }
+    }
     describeCamera();
   });
 
@@ -3608,7 +3618,9 @@ function describeCamera() {
     } else if (cloudReady) {
       els.cameraStatus.textContent = "Đã tắt · ESP32-CAM (Cloud HTTPS sẵn sàng)";
     } else if (isCurrentUserAdmin) {
-      els.cameraStatus.textContent = "Đã tắt · Dùng webcam (Quản trị)";
+      els.cameraStatus.textContent = (isHttps && /^http:/i.test(value))
+        ? "Đã tắt · Đổi http:// sang link https:// tunnel hoặc Webcam"
+        : "Đã tắt · Dùng webcam (Quản trị)";
     } else {
       els.cameraStatus.textContent = "Đã tắt · Chưa có luồng HTTPS từ trạm";
     }
@@ -3663,7 +3675,12 @@ async function startCamera(mode = "auto") {
   const url = mode === "webcam" ? null : usableAddress(cameraAddress());
   const useCloud = mode !== "webcam" && !url && hasCloudFrame();
   if (!url && !useCloud && mode === "station") {
-    showPopup("Kiểm tra địa chỉ camera. Trên HTTPS, hãy dùng luồng HTTPS hoặc webcam (chỉ Quản trị).");
+    const rawAddr = cameraAddress();
+    if (isHttps && /^http:/i.test(rawAddr)) {
+      showPopup("Trang đang chạy HTTPS nên trình duyệt chặn http://192.168... Hãy chạy START_CAM_TUNNEL.ps1 và dán link https://...trycloudflare.com/stream (hoặc dùng Webcam Quản trị).");
+    } else {
+      showPopup("Kiểm tra địa chỉ camera. Trên HTTPS, hãy dùng luồng HTTPS (https://...trycloudflare.com/stream) hoặc webcam (chỉ Quản trị).");
+    }
     return;
   }
 
