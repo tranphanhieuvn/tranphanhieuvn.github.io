@@ -400,7 +400,7 @@ function pushChartPoint(timeStr, soil, accel) {
     sensorChart.data.datasets[0].data.shift();
     sensorChart.data.datasets[1].data.shift();
   }
-  sensorChart.update();
+  sensorChart.update("none");
 }
 
 // ===================== 4. CẬP NHẬT GIAO DIỆN TỪ DỮ LIỆU =====================
@@ -3373,6 +3373,12 @@ let tmRunning = false;
 let cocoLoading = false;
 let tmLoading = false;
 let aiLoopActive = false;
+let aiParallelTurn = 0;
+let lastDetectedPersons = [];
+let lastHazardBox = null;
+let lastCocoStatusPart = "";
+let lastTmStatusPart = "";
+let lastPersonInDanger = false;
 let activeMediaSource = null; // img (ESP32-CAM) hoặc video (Webcam)
 
 let lastPersonSeenMs = 0;
@@ -3574,6 +3580,10 @@ function stopCocoAi(updateStatus = true) {
   cocoRunning = false;
   tmPersonDetected = false;
   personHitStreak = 0;
+  lastDetectedPersons = [];
+  lastCocoStatusPart = "";
+  lastPersonInDanger = false;
+  aiParallelTurn = 0;
   voiceLastSpoken.person = 0;
   if (els.btnLoadAi) {
     els.btnLoadAi.textContent = "🧠 Bật AI Người (COCO-SSD)";
@@ -3602,6 +3612,9 @@ function stopTmAi(updateStatus = true) {
   tmHazardDetected = false;
   hazardHitStreak = 0;
   lastTmHazardType = "";
+  lastHazardBox = null;
+  lastTmStatusPart = "";
+  aiParallelTurn = 0;
   renderTmClassProbs(null);
   setTmModelState(tmModel ? "Sẵn sàng" : "Chưa tải", tmModel ? "ready" : "idle");
   if (els.btnLoadTmAi) {
@@ -4369,16 +4382,25 @@ async function runAiLoop(version = aiVersion) {
       if (aiFrameCanvas.height !== aiH) aiFrameCanvas.height = aiH;
       aiFrameCtx.drawImage(activeMediaSource, 0, 0, aiW, aiH);
 
-      let detectedPersons = [];
-      let hazardBox = null;
+      let detectedPersons = lastDetectedPersons;
+      let hazardBox = lastHazardBox;
       const statusParts = [];
       let anyDanger = false;
-      let personInDanger = false;
-      let tmStatusPart = "";
+      let personInDanger = lastPersonInDanger;
+      let tmStatusPart = lastTmStatusPart;
+      let cocoStatusPart = lastCocoStatusPart;
 
-      // Chạy Teachable Machine (Sạt lở/Ngập) trước để cập nhật tmHazardDetected trong cùng khung hình
-      if (tmRunning && tmModel) {
+      const bothActive = Boolean(tmRunning && tmModel && cocoRunning && cocoModel);
+      const turnIdx = bothActive ? (aiParallelTurn++) : 0;
+      const runTmThisTick = Boolean(tmRunning && tmModel) && (!bothActive || turnIdx % 2 === 0);
+      const runCocoThisTick = Boolean(cocoRunning && cocoModel) && (!bothActive || turnIdx % 2 === 1);
+
+      // Chạy Teachable Machine (Sạt lở/Ngập) luân phiên nhịp khi bật song song để tránh nghẽn GPU Desktop
+      if (runTmThisTick) {
+        hazardBox = null;
+        tmStatusPart = "";
         const tmPreds = await tmModel.predict(aiFrameCanvas);
+        if (window.tf && typeof window.tf.nextFrame === "function") await window.tf.nextFrame();
         if (version !== aiVersion || !isCurrentUserAdmin) return;
         if (!tmRunning) return runAiLoop(version);
         const tmScores = summarizeTmPredictions(tmPreds);
@@ -4441,15 +4463,19 @@ async function runAiLoop(version = aiVersion) {
             tmStatusPart = `Môi trường: An toàn (${safePct}%)`;
           }
         }
-        if (cocoRunning && cocoModel) {
-          await new Promise((r) => setTimeout(r, 16));
-          if (version !== aiVersion || !isCurrentUserAdmin || !cocoRunning) return;
-        }
+        lastHazardBox = hazardBox;
+        lastTmStatusPart = tmStatusPart;
+      } else if (tmRunning && tmHazardDetected) {
+        anyDanger = true;
       }
 
       // Chế độ 1: COCO-SSD Nhận diện người (chỉ cảnh báo sơ tán/kêu còi khi môi trường đang NGUY HIỂM)
-      if (cocoRunning && cocoModel) {
+      if (runCocoThisTick) {
+        detectedPersons = [];
+        personInDanger = false;
+        cocoStatusPart = "";
         const predictions = await cocoModel.detect(aiFrameCanvas);
+        if (window.tf && typeof window.tf.nextFrame === "function") await window.tf.nextFrame();
         if (version !== aiVersion || !isCurrentUserAdmin) return;
         if (!cocoRunning) return runAiLoop(version);
         detectedPersons = predictions
@@ -4473,11 +4499,9 @@ async function runAiLoop(version = aiVersion) {
             if (envHazardNow) {
               anyDanger = true;
               personInDanger = true;
-              statusParts.push(
-                detectedPersons.length === 1
-                  ? `⚠️ Người trong vùng nguy hiểm (${topPct}%)`
-                  : `⚠️ ${detectedPersons.length} người trong vùng nguy hiểm (${topPct}%)`
-              );
+              cocoStatusPart = detectedPersons.length === 1
+                ? `⚠️ Người trong vùng nguy hiểm (${topPct}%)`
+                : `⚠️ ${detectedPersons.length} người trong vùng nguy hiểm (${topPct}%)`;
               speakVietnamese(MSG_PERSON_VOICE, "person", false, justEntered ? 0 : PERSON_VOICE_REMIND_MS);
 
               if (buzzerEnabledOnPerson) {
@@ -4494,11 +4518,9 @@ async function runAiLoop(version = aiVersion) {
                 }
               }
             } else {
-              statusParts.push(
-                detectedPersons.length === 1
-                  ? `Có người (${topPct}%) · An toàn`
-                  : `Có ${detectedPersons.length} người (${topPct}%) · An toàn`
-              );
+              cocoStatusPart = detectedPersons.length === 1
+                ? `Có người (${topPct}%) · An toàn`
+                : `Có ${detectedPersons.length} người (${topPct}%) · An toàn`;
               voiceLastSpoken.person = 0;
               if (cocoAlertWasPushed) {
                 cocoAlertWasPushed = false;
@@ -4509,7 +4531,7 @@ async function runAiLoop(version = aiVersion) {
               }
             }
           } else {
-            statusParts.push("Đang xác nhận có người...");
+            cocoStatusPart = "Đang xác nhận có người...";
           }
         } else {
           personHitStreak = 0;
@@ -4517,9 +4539,9 @@ async function runAiLoop(version = aiVersion) {
             if (envHazardNow) {
               anyDanger = true;
               personInDanger = true;
-              statusParts.push("⚠️ Người trong vùng nguy hiểm");
+              cocoStatusPart = "⚠️ Người trong vùng nguy hiểm";
             } else {
-              statusParts.push("Có người · An toàn");
+              cocoStatusPart = "Có người · An toàn";
             }
           } else {
             if (tmPersonDetected) {
@@ -4533,12 +4555,18 @@ async function runAiLoop(version = aiVersion) {
                 sendCommand("X");
               }
             }
-            statusParts.push("Không có người");
+            cocoStatusPart = "Không có người";
           }
         }
+        lastDetectedPersons = detectedPersons;
+        lastPersonInDanger = personInDanger;
+        lastCocoStatusPart = cocoStatusPart;
+      } else if (cocoRunning && personInDanger) {
+        anyDanger = true;
       }
 
-      if (tmStatusPart) statusParts.push(tmStatusPart);
+      if (cocoRunning && cocoStatusPart) statusParts.push(cocoStatusPart);
+      if (tmRunning && tmStatusPart) statusParts.push(tmStatusPart);
 
       // Vẽ khung hình & nhãn tổng hợp lên Canvas + Badge
       drawAiDetections(detectedPersons, hazardBox, srcW, srcH, personInDanger);
