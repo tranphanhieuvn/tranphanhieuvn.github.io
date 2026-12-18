@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#081522" />
-  <link rel="manifest" href="manifest.json?v=27" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=27" />
-  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=27" />
-  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=27" />
+  <link rel="manifest" href="manifest.json?v=28" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=28" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=28" />
+  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=28" />
   <title>ROBOT PWA-LINK | Giám sát Sạt lở &amp; Ngập lụt Cao Bằng</title>
 
   <!-- Chart.js cho biểu đồ cảm biến thời gian thực -->
@@ -1256,7 +1256,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="firebase.js?v=27"></script>
+  <script type="module" src="firebase.js?v=28"></script>
   <script>
     // Đăng ký Service Worker (chỉ chạy trên HTTPS hoặc localhost) để cài PWA/APK ổn định
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
@@ -1269,7 +1269,7 @@
             location.reload();
           }
         });
-        navigator.serviceWorker.register("sw.js?v=27").then((reg) => {
+        navigator.serviceWorker.register("sw.js?v=28").then((reg) => {
           reg.update().catch(() => {});
         }).catch(() => {});
       });

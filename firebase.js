@@ -3655,6 +3655,8 @@ let firstFramePoll = null;
 let tunnelSnapshotTimer = null;
 let tunnelWs = null;
 let tunnelBlobUrl = "";
+let decodeWatchdogTimer = null;
+let wsStaleTimer = null;
 let aiVersion = 0;
 const isHttps = location.protocol === "https:";
 const defaultPlaceholder = els.camPlaceholder.innerHTML;
@@ -3757,11 +3759,21 @@ function revokeTunnelBlob() {
   }
 }
 
-function clearCameraTimers() {
+function clearConnectTimers() {
   clearTimeout(cameraTimer);
   clearInterval(firstFramePoll);
+  cameraTimer = null;
+  firstFramePoll = null;
+}
+
+function clearCameraTimers() {
+  clearConnectTimers();
   clearTimeout(tunnelSnapshotTimer);
+  clearTimeout(decodeWatchdogTimer);
+  clearTimeout(wsStaleTimer);
   tunnelSnapshotTimer = null;
+  decodeWatchdogTimer = null;
+  wsStaleTimer = null;
   if (tunnelWs) {
     const ws = tunnelWs;
     tunnelWs = null;
@@ -3852,7 +3864,7 @@ async function startCamera(mode = "auto") {
   };
   const ready = (source) => {
     if (ticket !== cameraVersion || activeMediaSource) return;
-    clearCameraTimers();
+    clearConnectTimers();
     activeMediaSource = source;
     source.style.display = "block";
     els.camPlaceholder.style.display = "none";
@@ -3905,11 +3917,45 @@ async function startCamera(mode = "auto") {
     };
 
     if (wsUrl && typeof WebSocket !== "undefined") {
-      // Binary WebSocket (wss://.../ws): đẩy liên tục 10-14 FPS qua Cloudflare, không bị buffer hay nghẽn RTT
+      // Binary WebSocket (wss://.../ws) với cơ chế ACK theo từng khung: chỉ gửi khung mới nhất khi trình duyệt vẽ xong, chống đơ/dồn buffer
       img.removeAttribute("crossorigin");
+      img.decoding = "async";
       let gotWsFrame = false;
       let decoding = false;
       let pendingBlob = null;
+
+      const sendWsAck = () => {
+        if (tunnelWs && tunnelWs.readyState === 1) {
+          try { tunnelWs.send("1"); } catch {}
+        }
+      };
+
+      const armStaleWatchdog = () => {
+        clearTimeout(wsStaleTimer);
+        wsStaleTimer = setTimeout(() => {
+          if (ticket !== cameraVersion || !gotWsFrame) return;
+          if (tunnelWs) {
+            try { tunnelWs.close(); } catch {}
+          }
+        }, 6000);
+      };
+
+      const finishDecode = (revokedPrevUrl, didLoad) => {
+        clearTimeout(decodeWatchdogTimer);
+        decodeWatchdogTimer = null;
+        if (revokedPrevUrl && didLoad) {
+          try { URL.revokeObjectURL(revokedPrevUrl); } catch {}
+        }
+        if (didLoad) checkImage();
+        decoding = false;
+        if (pendingBlob && ticket === cameraVersion) {
+          const queued = pendingBlob;
+          pendingBlob = null;
+          paintBlob(queued);
+        } else if (ticket === cameraVersion) {
+          sendWsAck();
+        }
+      };
 
       const paintBlob = (blob) => {
         if (ticket !== cameraVersion) return;
@@ -3917,19 +3963,15 @@ async function startCamera(mode = "auto") {
         const nextUrl = URL.createObjectURL(blob);
         const prevUrl = tunnelBlobUrl;
         tunnelBlobUrl = nextUrl;
-        img.onload = () => {
-          if (prevUrl) { try { URL.revokeObjectURL(prevUrl); } catch {} }
-          checkImage();
-          decoding = false;
-          if (pendingBlob && ticket === cameraVersion) {
-            const queued = pendingBlob;
-            pendingBlob = null;
-            paintBlob(queued);
-          }
-        };
+        clearTimeout(decodeWatchdogTimer);
+        decodeWatchdogTimer = setTimeout(() => {
+          finishDecode(null, false);
+        }, 1500);
+        img.onload = () => finishDecode(prevUrl, true);
         img.onerror = () => {
-          decoding = false;
           try { URL.revokeObjectURL(nextUrl); } catch {}
+          if (tunnelBlobUrl === nextUrl) tunnelBlobUrl = prevUrl;
+          finishDecode(null, false);
         };
         img.src = nextUrl;
       };
@@ -3943,6 +3985,7 @@ async function startCamera(mode = "auto") {
           if (ticket !== cameraVersion) return;
           const blob = ev.data instanceof Blob ? ev.data : new Blob([ev.data], { type: "image/jpeg" });
           gotWsFrame = true;
+          armStaleWatchdog();
           if (decoding) pendingBlob = blob;
           else paintBlob(blob);
         };
@@ -3951,12 +3994,14 @@ async function startCamera(mode = "auto") {
             if (tunnelWs === ws) tunnelWs = null;
             try { ws.close(); } catch {}
             clearTimeout(cameraTimer);
+            clearTimeout(wsStaleTimer);
             clearInterval(firstFramePoll);
             if (isCurrentUserAdmin) img.crossOrigin = "anonymous";
             startCapturePolling();
           }
         };
         ws.onclose = () => {
+          clearTimeout(wsStaleTimer);
           if (tunnelWs !== ws || ticket !== cameraVersion) return;
           tunnelWs = null;
           if (!gotWsFrame && captureUrl) {
@@ -3965,7 +4010,7 @@ async function startCamera(mode = "auto") {
             if (isCurrentUserAdmin) img.crossOrigin = "anonymous";
             startCapturePolling();
           } else {
-            tunnelSnapshotTimer = setTimeout(connectWs, 1200);
+            tunnelSnapshotTimer = setTimeout(connectWs, 1000);
           }
         };
       };
@@ -4313,11 +4358,16 @@ async function runAiLoop(version = aiVersion) {
     srcH = activeMediaSource.naturalHeight;
   }
 
+  let inferMs = 0;
   if (ready && srcW > 0 && srcH > 0) {
+    const loopStartMs = Date.now();
     try {
-      if (aiFrameCanvas.width !== srcW) aiFrameCanvas.width = srcW;
-      if (aiFrameCanvas.height !== srcH) aiFrameCanvas.height = srcH;
-      aiFrameCtx.drawImage(activeMediaSource, 0, 0, srcW, srcH);
+      const aiScale = srcW > 320 ? 320 / srcW : 1;
+      const aiW = Math.max(1, Math.round(srcW * aiScale));
+      const aiH = Math.max(1, Math.round(srcH * aiScale));
+      if (aiFrameCanvas.width !== aiW) aiFrameCanvas.width = aiW;
+      if (aiFrameCanvas.height !== aiH) aiFrameCanvas.height = aiH;
+      aiFrameCtx.drawImage(activeMediaSource, 0, 0, aiW, aiH);
 
       let detectedPersons = [];
       let hazardBox = null;
@@ -4391,6 +4441,10 @@ async function runAiLoop(version = aiVersion) {
             tmStatusPart = `Môi trường: An toàn (${safePct}%)`;
           }
         }
+        if (cocoRunning && cocoModel) {
+          await new Promise((r) => setTimeout(r, 16));
+          if (version !== aiVersion || !isCurrentUserAdmin || !cocoRunning) return;
+        }
       }
 
       // Chế độ 1: COCO-SSD Nhận diện người (chỉ cảnh báo sơ tán/kêu còi khi môi trường đang NGUY HIỂM)
@@ -4400,7 +4454,11 @@ async function runAiLoop(version = aiVersion) {
         if (!cocoRunning) return runAiLoop(version);
         detectedPersons = predictions
           .filter((p) => p.class === "person" && p.score >= PERSON_SCORE_THRESHOLD)
-          .sort((a, b) => b.score - a.score);
+          .sort((a, b) => b.score - a.score)
+          .map((p) => aiScale < 1
+            ? { ...p, bbox: p.bbox.map((v) => v / aiScale) }
+            : p
+          );
 
         const buzzerEnabledOnPerson = els.chkAiPersonBuzzer ? els.chkAiPersonBuzzer.checked : true;
         const envHazardNow = isActiveEnvironmentHazard();
@@ -4508,10 +4566,14 @@ async function runAiLoop(version = aiVersion) {
         if (els.aiModelStatus) els.aiModelStatus.textContent = "Lỗi CORS khi đọc pixel ảnh camera — kiểm tra header Access-Control-Allow-Origin";
       }
       console.warn("AI predict skip:", e.message);
+    } finally {
+      inferMs = Date.now() - loopStartMs;
     }
   }
 
-  setTimeout(() => runAiLoop(version), 380);
+  const baseDelay = (cocoRunning && tmRunning) ? 550 : 380;
+  const nextDelay = Math.max(baseDelay, Math.min(1400, Math.round(inferMs * 1.25)));
+  setTimeout(() => runAiLoop(version), nextDelay);
 }
 
 // ===================== 10. TẢI ỨNG DỤNG ANDROID (APK) & NHẬN DIỆN NỀN TẢNG =====================
