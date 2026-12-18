@@ -2,15 +2,15 @@
  * - Chỉ cache các file giao diện cùng origin (network-first: luôn lấy bản mới nhất khi có mạng).
  * - KHÔNG chặn Firebase, CDN, OSRM, tile bản đồ, luồng camera, file .apk hoặc /.well-known/assetlinks.json (đi thẳng ra mạng).
  */
-const CACHE_NAME = "pwa-link-v23";
+const CACHE_NAME = "pwa-link-v24";
 const SHELL_PATHS = ["", "index.html", "firebase.js", "manifest.json", "icon-192.png", "icon-512.png"];
 const SHELL = [
   "./",
   "./index.html",
-  "./firebase.js?v=23",
-  "./manifest.json?v=23",
-  "./icon-192.png?v=23",
-  "./icon-512.png?v=23"
+  "./firebase.js?v=24",
+  "./manifest.json?v=24",
+  "./icon-192.png?v=24",
+  "./icon-512.png?v=24"
 ];
 const BASE_PATHNAME = new URL("./", self.location.href).pathname;
 const ALLOWED_PATHNAMES = new Set(SHELL_PATHS.map((p) => BASE_PATHNAME + p));

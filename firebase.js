@@ -261,6 +261,10 @@ const els = {
   chkAiPersonBuzzer: document.getElementById("chk-ai-person-buzzer"),
   tmUrl: document.getElementById("input-tm-url"),
   btnLoadTmAi: document.getElementById("btn-load-tm-ai"),
+  tmModelStateBadge: document.getElementById("tm-model-state-badge"),
+  tmClassProbs: document.getElementById("tm-class-probs"),
+  inputTmThreshold: document.getElementById("input-tm-threshold"),
+  tmThresholdValue: document.getElementById("tm-threshold-value"),
   aiModelStatus: document.getElementById("ai-model-status"),
   aiBboxCanvas: document.getElementById("ai-bbox-canvas"),
   aiOverlay: document.getElementById("ai-overlay"),
@@ -3364,6 +3368,7 @@ els.btnExportCsv.addEventListener("click", () => {
 // ===================== 8. ESP32-CAM & AI KÉP (COCO-SSD NGƯỜI + TEACHABLE MACHINE SẠT LỞ) =====================
 let cocoModel = null;
 let tmModel = null;
+let loadedTmUrl = "";
 let cocoRunning = false;
 let tmRunning = false;
 let cocoLoading = false;
@@ -3382,7 +3387,48 @@ let lastTmHazardType = "";
 const AI_CONFIRM_FRAMES = 2;
 const AI_CLEAR_HOLD_MS = 3200;
 const PERSON_SCORE_THRESHOLD = 0.55;
-const TM_HAZARD_THRESHOLD = 0.70;
+const TM_URL_STORAGE_KEY = "pwa_link_tm_url";
+const TM_THRESHOLD_STORAGE_KEY = "pwa_link_tm_threshold";
+let tmHazardThreshold = 0.70;
+
+function clampTmThresholdPct(pct) {
+  const n = Number(pct);
+  if (!Number.isFinite(n)) return 70;
+  return Math.min(85, Math.max(60, Math.round(n)));
+}
+
+function setTmModelState(label, tone = "idle") {
+  if (!els.tmModelStateBadge) return;
+  els.tmModelStateBadge.textContent = label;
+  els.tmModelStateBadge.classList.remove("ok", "warn", "bad");
+  if (tone === "ready") els.tmModelStateBadge.classList.add("ok");
+  else if (tone === "loading") els.tmModelStateBadge.classList.add("warn");
+  else if (tone === "error") els.tmModelStateBadge.classList.add("bad");
+}
+
+function summarizeTmPredictions(preds) {
+  const scores = { an_toan: 0, sat_lo: 0, ngap_nuoc: 0 };
+  if (Array.isArray(preds)) {
+    for (const item of preds) {
+      const key = classifyTmLabel(item?.className);
+      const prob = Number(item?.probability || 0);
+      if (prob > (scores[key] || 0)) scores[key] = prob;
+    }
+  }
+  return scores;
+}
+
+function renderTmClassProbs(scores) {
+  if (!els.tmClassProbs) return;
+  if (!scores) {
+    els.tmClassProbs.textContent = "An toàn --% | Sạt lở --% | Ngập nước --%";
+    return;
+  }
+  const a = Math.round((scores.an_toan || 0) * 100);
+  const s = Math.round((scores.sat_lo || 0) * 100);
+  const n = Math.round((scores.ngap_nuoc || 0) * 100);
+  els.tmClassProbs.textContent = `An toàn ${a}% | Sạt lở ${s}% | Ngập nước ${n}%`;
+}
 const aiFrameCanvas = document.createElement("canvas");
 const aiFrameCtx = aiFrameCanvas.getContext("2d", { willReadFrequently: true });
 
@@ -3538,6 +3584,8 @@ function stopTmAi(updateStatus = true) {
   tmHazardDetected = false;
   hazardHitStreak = 0;
   lastTmHazardType = "";
+  renderTmClassProbs(null);
+  setTmModelState(tmModel ? "Sẵn sàng" : "Chưa tải", tmModel ? "ready" : "idle");
   if (els.btnLoadTmAi) {
     els.btnLoadTmAi.textContent = "🧠 Bật AI Sạt lở";
     els.btnLoadTmAi.className = "btn-primary";
@@ -3545,8 +3593,11 @@ function stopTmAi(updateStatus = true) {
   if (tmHazardAlertPushed) {
     tmHazardAlertPushed = false;
     if (!cocoAlertWasPushed && !manualLandslideAlert) {
+      liveState.aiAlert = "NO DANGER";
+      liveState.aiNote = "Bình thường";
       pushFirebaseAiAlert("NO DANGER", "Bình thường", "WEB_TM_AI");
       sendCommand("X");
+      scheduleTelemetryRender();
     }
   }
   if (updateStatus) {
@@ -3951,7 +4002,30 @@ document.getElementById("btn-connect-cam").addEventListener("click", () => start
 document.getElementById("btn-use-webcam").addEventListener("click", () => startCamera("webcam"));
 window.addEventListener("pagehide", () => stopCamera());
 describeCamera();
-try { els.tmUrl.value = localStorage.getItem("pwa_link_tm_url") || ""; } catch {}
+try {
+  if (els.tmUrl) els.tmUrl.value = localStorage.getItem(TM_URL_STORAGE_KEY) || "";
+  const savedPct = clampTmThresholdPct(localStorage.getItem(TM_THRESHOLD_STORAGE_KEY) || 70);
+  tmHazardThreshold = savedPct / 100;
+  if (els.inputTmThreshold) els.inputTmThreshold.value = String(savedPct);
+  if (els.tmThresholdValue) els.tmThresholdValue.textContent = `${savedPct}%`;
+} catch {}
+setTmModelState("Chưa tải", "idle");
+renderTmClassProbs(null);
+
+if (els.tmUrl) {
+  els.tmUrl.addEventListener("change", () => {
+    try { localStorage.setItem(TM_URL_STORAGE_KEY, els.tmUrl.value.trim()); } catch {}
+  });
+}
+if (els.inputTmThreshold) {
+  els.inputTmThreshold.addEventListener("input", () => {
+    if (!requireAdmin("setTmThreshold")) return;
+    const pct = clampTmThresholdPct(els.inputTmThreshold.value);
+    tmHazardThreshold = pct / 100;
+    if (els.tmThresholdValue) els.tmThresholdValue.textContent = `${pct}%`;
+    try { localStorage.setItem(TM_THRESHOLD_STORAGE_KEY, String(pct)); } catch {}
+  });
+}
 
 // Khách chỉ xem hình ảnh, không tải các thư viện AI
 const libraries = new Map();
@@ -4101,37 +4175,55 @@ if (els.btnLoadTmAi) {
 
     let baseUrl = els.tmUrl ? els.tmUrl.value.trim() : "";
     if (!baseUrl) {
+      setTmModelState("Chưa tải", "idle");
       return alert("Vui lòng dán đường dẫn mô hình từ Google Teachable Machine (https://teachablemachine.withgoogle.com/models/.../)!");
     }
     if (!baseUrl.endsWith("/")) baseUrl += "/";
+    if (els.tmUrl) els.tmUrl.value = baseUrl;
+    try { localStorage.setItem(TM_URL_STORAGE_KEY, baseUrl); } catch (_) {}
+
     const ticket = cameraVersion;
-    if (!await loadAiLibrary("tm") || ticket !== cameraVersion || tmLoading || tmRunning) return;
-    if (!window.tmImage) {
-      els.aiOverlay.textContent = "AI Sạt lở: Chưa tải được thư viện Teachable Machine";
-      return;
-    }
+    if (!tmModel || loadedTmUrl !== baseUrl) {
+      setTmModelState("Đang tải...", "loading");
+      if (!await loadAiLibrary("tm") || ticket !== cameraVersion || tmLoading || tmRunning) {
+        setTmModelState("Lỗi tải mô hình", "error");
+        return;
+      }
+      if (!window.tmImage) {
+        setTmModelState("Lỗi tải mô hình", "error");
+        els.aiOverlay.textContent = "AI Sạt lở: Chưa tải được thư viện Teachable Machine";
+        return;
+      }
 
-    tmLoading = true;
-    els.btnLoadTmAi.disabled = true;
-    els.btnLoadTmAi.textContent = "⏳ Đang tải AI Sạt lở...";
-    if (els.aiModelStatus) els.aiModelStatus.textContent = "Đang tải mô hình Teachable Machine...";
-    els.aiOverlay.textContent = "AI Sạt lở: Đang tải mô hình từ Teachable Machine...";
+      tmLoading = true;
+      els.btnLoadTmAi.disabled = true;
+      els.btnLoadTmAi.textContent = "⏳ Đang tải AI Sạt lở...";
+      if (els.aiModelStatus) els.aiModelStatus.textContent = "Đang tải mô hình Teachable Machine...";
+      els.aiOverlay.textContent = "AI Sạt lở: Đang tải mô hình từ Teachable Machine...";
 
-    try {
-      tmModel = await window.tmImage.load(baseUrl + "model.json", baseUrl + "metadata.json");
-      try { localStorage.setItem("pwa_link_tm_url", baseUrl); } catch (_) {}
-    } catch (err) {
-      console.error("Lỗi tải Teachable Machine:", err);
-      els.aiOverlay.textContent = "AI Sạt lở: Lỗi tải mô hình (kiểm tra đường dẫn Teachable Machine)";
-      if (els.aiModelStatus) els.aiModelStatus.textContent = "Lỗi tải liên kết Teachable Machine — kiểm tra lại URL";
-      els.btnLoadTmAi.disabled = false;
-      els.btnLoadTmAi.textContent = "🧠 Bật AI Sạt lở";
+      try {
+        tmModel = await window.tmImage.load(baseUrl + "model.json", baseUrl + "metadata.json");
+        loadedTmUrl = baseUrl;
+        setTmModelState("Sẵn sàng", "ready");
+      } catch (err) {
+        console.error("Lỗi tải Teachable Machine:", err);
+        const isCorsOrFetch = /CORS|Failed to fetch|NetworkError/i.test(err?.message || "");
+        setTmModelState("Lỗi tải mô hình", "error");
+        els.aiOverlay.textContent = isCorsOrFetch
+          ? "AI Sạt lở: Lỗi mạng/CORS khi tải model.json — kiểm tra link Teachable Machine công khai"
+          : "AI Sạt lở: Lỗi tải mô hình (kiểm tra đường dẫn Teachable Machine)";
+        if (els.aiModelStatus) els.aiModelStatus.textContent = "Lỗi tải liên kết Teachable Machine — kiểm tra lại URL";
+        els.btnLoadTmAi.disabled = false;
+        els.btnLoadTmAi.textContent = "🧠 Bật AI Sạt lở";
+        tmLoading = false;
+        return;
+      }
+
       tmLoading = false;
-      return;
+      els.btnLoadTmAi.disabled = false;
+    } else {
+      setTmModelState("Sẵn sàng", "ready");
     }
-
-    tmLoading = false;
-    els.btnLoadTmAi.disabled = false;
 
     if (ticket !== cameraVersion || !isCurrentUserAdmin) return;
     // Nếu không bật chạy song song thì tự tắt COCO-SSD để nhẹ máy
@@ -4260,12 +4352,15 @@ async function runAiLoop(version = aiVersion) {
         const tmPreds = await tmModel.predict(aiFrameCanvas);
         if (version !== aiVersion || !isCurrentUserAdmin) return;
         if (!tmRunning) return runAiLoop(version);
-        tmPreds.sort((a, b) => b.probability - a.probability);
-        const top = tmPreds[0];
+        const tmScores = summarizeTmPredictions(tmPreds);
+        renderTmClassProbs(tmScores);
+
+        const sortedPreds = [...tmPreds].sort((a, b) => b.probability - a.probability);
+        const top = sortedPreds[0];
         const topPct = Math.round((top?.probability || 0) * 100);
         const topType = classifyTmLabel(top?.className);
 
-        if ((topType === "sat_lo" || topType === "ngap_nuoc") && top.probability > TM_HAZARD_THRESHOLD) {
+        if ((topType === "sat_lo" || topType === "ngap_nuoc") && top.probability > tmHazardThreshold) {
           hazardHitStreak++;
           lastHazardSeenMs = Date.now();
           if (hazardHitStreak >= AI_CONFIRM_FRAMES || tmHazardDetected) {
@@ -4283,10 +4378,14 @@ async function runAiLoop(version = aiVersion) {
             speakVietnamese(topType === "sat_lo" ? MSG_LANDSLIDE_VOICE : MSG_FLOOD_VOICE, "landslide", false, justEntered ? 0 : SENSOR_VOICE_REMIND_MS);
 
             if (!tmHazardAlertPushed || lastTmHazardType !== topType) {
+              const shouldTriggerBuzzer = !tmHazardAlertPushed;
               tmHazardAlertPushed = true;
               lastTmHazardType = topType;
+              liveState.aiAlert = "DANGER";
+              liveState.aiNote = fixedNote;
               pushFirebaseAiAlert("DANGER", fixedNote, "WEB_TM_AI");
-              sendCommand("Z");
+              if (shouldTriggerBuzzer) sendCommand("Z"); // Chống spam Z khi đang bật còi
+              scheduleTelemetryRender();
             }
           } else {
             statusParts.push("Đang kiểm tra dấu hiệu sạt lở/ngập...");
@@ -4302,11 +4401,15 @@ async function runAiLoop(version = aiVersion) {
             if (tmHazardAlertPushed) {
               tmHazardAlertPushed = false;
               if (!cocoAlertWasPushed && !manualLandslideAlert) {
+                liveState.aiAlert = "NO DANGER";
+                liveState.aiNote = "Bình thường";
                 pushFirebaseAiAlert("NO DANGER", "Bình thường", "WEB_TM_AI");
-                sendCommand("X");
+                sendCommand("X"); // Giữ an toàn > 3 giây tự tắt còi D4 & về Bình thường
+                scheduleTelemetryRender();
               }
             }
-            statusParts.push(`Môi trường: An toàn (${topPct}%)`);
+            const safePct = Math.round((tmScores.an_toan || top?.probability || 0) * 100);
+            statusParts.push(`Môi trường: An toàn (${safePct}%)`);
           }
         }
       }
@@ -4332,8 +4435,9 @@ async function runAiLoop(version = aiVersion) {
       }
     } catch (e) {
       clearAiOverlayCanvas();
-      if (/tainted|cross-origin|CORS/i.test(e.message || "")) {
-        els.aiOverlay.textContent = "AI: Lỗi CORS luồng CAM — hãy nạp lại ESP32-CAM bản mới";
+      if (/tainted|cross-origin|CORS|SecurityError/i.test(`${e?.name || ""} ${e?.message || ""}`)) {
+        els.aiOverlay.textContent = "AI: Lỗi CORS luồng ảnh — hãy dùng Relay/Tunnel mới hoặc Webcam Quản trị";
+        if (els.aiModelStatus) els.aiModelStatus.textContent = "Lỗi CORS khi đọc pixel ảnh camera — kiểm tra header Access-Control-Allow-Origin";
       }
       console.warn("AI predict skip:", e.message);
     }
