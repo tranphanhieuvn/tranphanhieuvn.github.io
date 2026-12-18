@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#081522" />
-  <link rel="manifest" href="manifest.json?v=29" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=29" />
-  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=29" />
-  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=29" />
+  <link rel="manifest" href="manifest.json?v=30" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=30" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=30" />
+  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=30" />
   <title>ROBOT PWA-LINK | Giám sát Sạt lở &amp; Ngập lụt Cao Bằng</title>
 
   <!-- Chart.js cho biểu đồ cảm biến thời gian thực -->
@@ -142,10 +142,53 @@
     .popup-banner.show { transform:translate(-50%,0) }
     #overview {
       --tone:var(--accent); isolation:isolate; position:relative; overflow:hidden;
-      display:flex; align-items:center; gap:20px; padding:22px 28px; border-radius:21px;
+      display:flex; flex-wrap:wrap; align-items:center; gap:16px 20px; padding:22px 28px; border-radius:21px;
       background:linear-gradient(108deg,color-mix(in srgb,var(--tone) 15%,#0a1d2b),#0c1f31eb 58%,#0b1c30);
       border:1px solid color-mix(in srgb,var(--tone) 58%,transparent);
       box-shadow:0 12px 32px rgba(0,0,0,0.28),0 0 26px color-mix(in srgb,var(--tone) 13%,transparent),inset 0 1px 0 rgba(255,255,255,0.09);
+    }
+    .fusion-matrix {
+      flex:1 0 100%; display:flex; flex-direction:column; gap:10px;
+      padding-top:13px; border-top:1px solid rgba(160,206,255,0.14);
+    }
+    .fusion-top-row {
+      display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px;
+    }
+    .fusion-score-wrap {
+      display:flex; align-items:center; gap:10px; flex:1 1 280px; min-width:210px;
+    }
+    .fusion-score-label { font-size:12px; font-weight:700; color:#cfe0f0; white-space:nowrap }
+    .fusion-score-badge {
+      font-size:12.5px; font-weight:800; padding:3px 9px; border-radius:999px;
+      background:rgba(15,23,42,0.78); border:1px solid color-mix(in srgb,var(--tone) 55%,transparent);
+      color:var(--tone); white-space:nowrap;
+    }
+    .fusion-bar-track {
+      position:relative; flex:1; min-width:90px; max-width:230px; height:8px; border-radius:999px;
+      background:rgba(15,23,42,0.85); border:1px solid rgba(148,163,184,0.22); overflow:hidden;
+    }
+    .fusion-bar-fill {
+      height:100%; width:0%; border-radius:999px; background:var(--tone);
+      transition:width .28s ease,background-color .28s ease;
+    }
+    .fusion-chips {
+      display:flex; flex-wrap:wrap; gap:7px; align-items:center;
+    }
+    .fchip {
+      display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px;
+      font-size:12px; font-weight:600; color:#cbd5e1;
+      background:rgba(10,21,36,0.76); border:1px solid rgba(148,163,184,0.22);
+    }
+    .fchip[data-state="safe"] { color:#bbf7d0; border-color:rgba(73,230,176,0.36); background:rgba(6,78,59,0.32) }
+    .fchip[data-state="warn"] { color:#fde68a; border-color:rgba(255,192,91,0.45); background:rgba(120,53,15,0.36) }
+    .fchip[data-state="danger"] { color:#fecdd3; border-color:rgba(255,109,126,0.55); background:rgba(136,19,55,0.44) }
+    .fusion-formula-note {
+      font-size:12px; color:#b8cce0; line-height:1.42;
+    }
+    .net-offline-banner {
+      order:2; margin-bottom:10px; padding:10px 14px; border-radius:12px;
+      background:rgba(185,28,28,0.24); border:1px solid rgba(248,113,113,0.5);
+      color:#fecaca; font-size:13px; font-weight:650;
     }
     #overview[data-level="safe"] { --tone:var(--safe) }
     #overview[data-level="warn"] { --tone:var(--warn) }
@@ -607,6 +650,8 @@
       .signal { width:44px; height:44px }
       .signal .ico { width:25px; height:25px }
       .station { grid-column:1/-1; margin:0; display:flex; flex-wrap:wrap; align-items:center; gap:5px; justify-content:space-between }
+      .fusion-matrix { grid-column:1/-1 }
+      .fchip { font-size:11.2px; padding:3px 8px }
       .station strong,.station div { font-size:11.5px; margin:0 }
       .station strong { gap:4px }
       .grid-4 .card { padding:12px; border-radius:14px }
@@ -640,7 +685,7 @@
   <div class="container">
     <header>
       <div class="brand">
-        <img src="icon-192.png?v=24" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
+        <img src="icon-192.png?v=30" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
         <div>
           <h1>ROBOT <span>PWA-LINK</span></h1>
           <div class="sub">Cảnh báo sạt lở và ngập lụt vùng cao</div>
@@ -674,6 +719,10 @@
       <button id="btn-export-csv" class="btn-primary admin-only">📥 Xuất CSV Thực nghiệm</button>
     </div>
 
+    <div id="net-offline-banner" class="net-offline-banner" hidden role="status">
+      📡 Thiết bị đang mất kết nối Internet — Hệ thống tạm giữ trạng thái gần nhất và tự đồng bộ ngay khi có mạng lại.
+    </div>
+
     <section id="overview" data-level="wait" aria-label="Tình trạng khu vực">
       <svg aria-hidden="true" class="terrain" viewBox="0 0 720 140" preserveAspectRatio="none" fill="none" stroke="currentColor">
         <defs>
@@ -691,13 +740,32 @@
       </svg>
       <div class="signal"><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M12 2 3.5 5v6q0 7 8.5 11 8.5-4 8.5-11V5Z M7 12h3l1.5-4 2 8 1.5-4h2"/></svg></div>
       <div class="summary">
-        <div class="eyebrow">Trạng thái tổng thể</div>
+        <div class="eyebrow">Trạng thái tổng thể · Hợp nhất Đa cảm biến &amp; AI</div>
         <h2 id="overview-title" role="status">CHỜ DỮ LIỆU</h2>
         <div id="overview-detail">Đang chờ tín hiệu từ trạm quan trắc.</div>
       </div>
       <div class="station">
         <strong><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M19 10q0 4-7 12Q5 14 5 10a7 7 0 1 1 14 0M14.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"/></svg> Quảng Uyên, Cao Bằng</strong>
         <div><span class="guest">Khách / Người dân · </span><span id="station-user-label" class="auth-only"></span><time id="live-clock">--:--:--</time></div>
+      </div>
+      <div id="fusion-matrix" class="fusion-matrix" aria-label="Ma trận hợp nhất đa cảm biến">
+        <div class="fusion-top-row">
+          <div class="fusion-score-wrap">
+            <span class="fusion-score-label">🛡️ Chỉ số rủi ro hợp nhất:</span>
+            <span id="fusion-score-badge" class="fusion-score-badge">--/100 · Chờ trạm</span>
+            <div class="fusion-bar-track" aria-hidden="true"><div id="fusion-bar-fill" class="fusion-bar-fill"></div></div>
+          </div>
+          <div class="fusion-chips">
+            <span id="fchip-water" class="fchip" data-state="wait">💧 Nước: Chờ đo</span>
+            <span id="fchip-soil" class="fchip" data-state="wait">🌱 Đất: Chờ đo</span>
+            <span id="fchip-vib" class="fchip" data-state="wait">📳 Rung: Chờ đo</span>
+            <span id="fchip-cam" class="fchip" data-state="wait">📷 Camera AI: Tắt</span>
+            <span id="fchip-rain" class="fchip" data-state="wait">🌧️ Mưa KTTV: Đang tải</span>
+          </div>
+        </div>
+        <div id="fusion-formula-note" class="fusion-formula-note">
+          Cơ chế chuyên gia: Hợp nhất Mực nước + Độ ẩm đất + Rung chấn LSM6DS3 + Camera AI + Mưa KTTV (chống báo động giả khi chỉ 1 kênh nhiễu).
+        </div>
       </div>
     </section>
 
@@ -947,6 +1015,10 @@
               <input id="input-tm-threshold" type="range" min="60" max="85" step="5" value="70" style="width:76px;accent-color:#38bdf8;" />
               <strong id="tm-threshold-value">70%</strong>
             </label>
+            <label class="ai-mode-toggle" title="Mặc định BẬT: Camera AI phải có cảm biến Nước/Độ ẩm đất/Rung chấn hoặc Mưa lớn đồng thuận mới hú còi NGUY HIỂM (nếu cảm biến đều khô & tĩnh thì chỉ báo vàng CHÚ Ý để chống báo giả). Bỏ chọn khi cần demo độc lập bằng ảnh giấy A4.">
+              <input id="chk-ai-sensor-fusion" type="checkbox" checked />
+              <span>🛡️ Hợp nhất cảm biến (chống báo giả)</span>
+            </label>
           </div>
           <div style="margin-bottom:4px;">
             <span id="ai-model-status" class="meta">Chế độ kép: COCO-SSD (Người) &amp; Teachable Machine (an toàn, sạt lở, ngập nước)</span>
@@ -1037,6 +1109,7 @@
     </div>
 
     <div id="ai-chat-chips" class="chat-chips">
+      <button type="button" data-prompt="Giải thích chỉ số rủi ro hợp nhất đa cảm biến hiện tại.">🛡️ Hợp nhất cảm biến</button>
       <button type="button" data-prompt="Thời tiết hôm nay ở khu vực có mưa lớn hay nguy cơ sạt lở không?">🌦️ Mưa &amp; sạt lở?</button>
       <button type="button" data-prompt="Phân tích nhanh các số đo cảm biến hiện tại của robot PWA-LINK.">📊 Đọc cảm biến</button>
       <button type="button" data-prompt="Hướng dẫn kỹ năng thoát hiểm an toàn khi có cảnh báo sạt lở hoặc lũ quét.">🛟 Kỹ năng thoát hiểm</button>
@@ -1254,7 +1327,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="firebase.js?v=29"></script>
+  <script type="module" src="firebase.js?v=30"></script>
   <script>
     // Đăng ký Service Worker (chỉ chạy trên HTTPS hoặc localhost) để cài PWA/APK ổn định
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
@@ -1267,7 +1340,7 @@
             location.reload();
           }
         });
-        navigator.serviceWorker.register("sw.js?v=29").then((reg) => {
+        navigator.serviceWorker.register("sw.js?v=30").then((reg) => {
           reg.update().catch(() => {});
         }).catch(() => {});
       });
