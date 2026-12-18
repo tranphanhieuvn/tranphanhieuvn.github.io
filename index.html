@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#081522" />
-  <link rel="manifest" href="manifest.json?v=19" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=19" />
-  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=19" />
-  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=19" />
+  <link rel="manifest" href="manifest.json?v=20" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=20" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=20" />
+  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=20" />
   <title>ROBOT PWA-LINK | Giám sát Sạt lở &amp; Ngập lụt Cao Bằng</title>
 
   <!-- Chart.js cho biểu đồ cảm biến thời gian thực -->
@@ -642,7 +642,7 @@
   <div class="container">
     <header>
       <div class="brand">
-        <img src="icon-192.png?v=19" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
+        <img src="icon-192.png?v=20" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
         <div>
           <h1>ROBOT <span>PWA-LINK</span></h1>
           <div class="sub">Cảnh báo sạt lở và ngập lụt vùng cao</div>
@@ -918,7 +918,7 @@
         </div>
 
         <div class="cam-note" id="cam-mixed-content-note">
-          Trên trang HTTPS, trình duyệt chặn luồng HTTP nội bộ (<code>http://192.168…</code>). Người dân xem luồng khi trạm phát HTTPS hoặc khi mở bản nội bộ.
+          Trên trang HTTPS/APK, hệ thống tự động chuyển sang luồng <strong>ESP32-CAM Cloud HTTPS</strong> qua Firebase khi luồng nội bộ (<code>http://192.168…</code>) bị trình duyệt chặn. Khi mở bản nội bộ cùng Wi-Fi, camera vẫn chạy MJPEG trực tiếp.
         </div>
         <div class="admin-only ai-panel">
           <div class="cam-controls">
@@ -1247,7 +1247,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="firebase.js?v=19"></script>
+  <script type="module" src="firebase.js?v=20"></script>
   <script>
     // Đăng ký Service Worker (chỉ chạy trên HTTPS hoặc localhost) để cài PWA/APK ổn định
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
@@ -1260,7 +1260,7 @@
             location.reload();
           }
         });
-        navigator.serviceWorker.register("sw.js?v=19").then((reg) => {
+        navigator.serviceWorker.register("sw.js?v=20").then((reg) => {
           reg.update().catch(() => {});
         }).catch(() => {});
       });

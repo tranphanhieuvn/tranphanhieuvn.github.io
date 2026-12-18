@@ -38,7 +38,7 @@ const firebaseConfig = {
  *     "sensors":       { ".read": true,  ".write": false },
  *     "robot_data":    { ".read": true,  ".write": false },
  *     "esp_status":    { ".read": true,  ".write": false },
- *     "esp_cam":       { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
+ *     "esp_cam":       { ".read": true,  ".write": true }, // ESP32-CAM đẩy frame Cloud HTTPS & URL trạm lên /esp_cam
  *     "alert":         { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
  *     "robot_control": { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
  *     "sos_alerts":    { ".read": "auth != null && auth.token.email == 'admin@pwalink.com'", ".write": true },
@@ -1578,7 +1578,7 @@ function attachTelemetryListeners() {
   const listen = (path, handler) => {
     const stop = onValue(ref(db, path), handler, (err) => {
       console.warn("Không đọc được " + path, err);
-      if (path.startsWith("sensor/") || path === "esp_cam/stream_url") return;
+      if (path.startsWith("sensor/") || path.startsWith("esp_cam")) return;
       readDenied = true;
       updateConnection();
       if (!demoMode && !hasFreshTelemetry) resetCardsToStandby("Chưa nhận được dữ liệu");
@@ -1681,6 +1681,19 @@ function attachTelemetryListeners() {
   listen("esp_cam/stream_url", (snap) => {
     stationStream = typeof snap.val() === "string" ? snap.val().trim() : "";
     if (els.camUrl) els.camUrl.placeholder = stationStream || "Địa chỉ luồng MJPEG của ESP32-CAM";
+    describeCamera();
+  });
+
+  listen("esp_cam/frame", (snap) => {
+    const val = snap.val();
+    const imgStr = val && typeof val === "object" && typeof val.img === "string" ? val.img.trim() : "";
+    if (!imgStr.startsWith("data:image/jpeg;base64,") || imgStr.length <= 64) return;
+    cloudCamFrame = imgStr;
+    cloudCamLastTs = val.ts ?? Date.now();
+    cloudCamLastRecvMs = Date.now();
+    if (cloudCamActive && els.camImg) {
+      els.camImg.src = cloudCamFrame;
+    }
     describeCamera();
   });
 
@@ -2434,6 +2447,9 @@ function applyRoleUI(user) {
     Object.assign(liveState, emptyState);
     readings.clear();
     stationStream = "";
+    cloudCamFrame = "";
+    cloudCamLastTs = null;
+    cloudCamLastRecvMs = 0;
     setEspStatus(false, "ESP32 · Đang chờ");
     attachTelemetryListeners();
     describeCamera();
@@ -3549,12 +3565,22 @@ if (els.chkAiPersonBuzzer) {
 
 // Đọc địa chỉ không khởi động luồng. Chỉ mở khi người xem bấm nút; Khách KHÔNG bao giờ tự mở webcam selfie.
 let stationStream = "";
+let cloudCamFrame = "";
+let cloudCamLastTs = null;
+let cloudCamLastRecvMs = 0;
+let cloudCamActive = false;
 let cameraVersion = 0;
 let cameraTimer = null;
 let firstFramePoll = null;
 let aiVersion = 0;
 const isHttps = location.protocol === "https:";
 const defaultPlaceholder = els.camPlaceholder.innerHTML;
+
+function hasCloudFrame() {
+  return typeof cloudCamFrame === "string"
+    && cloudCamFrame.startsWith("data:image/jpeg;base64,")
+    && cloudCamFrame.length > 64;
+}
 
 function cameraAddress() {
   return (isCurrentUserAdmin && els.camUrl.value.trim()) || stationStream;
@@ -3573,10 +3599,14 @@ function usableAddress(value) {
 
 function describeCamera() {
   const value = cameraAddress();
-  els.camMixedNote.classList.toggle("https-warn", isHttps && /^http:/i.test(value));
+  const directUrl = usableAddress(value);
+  const cloudReady = !directUrl && hasCloudFrame();
+  els.camMixedNote.classList.toggle("https-warn", isHttps && /^http:/i.test(value) && !cloudReady);
   if (!els.camOn.disabled) {
-    if (usableAddress(value)) {
+    if (directUrl) {
       els.cameraStatus.textContent = "Đã tắt · Camera tại trạm";
+    } else if (cloudReady) {
+      els.cameraStatus.textContent = "Đã tắt · ESP32-CAM (Cloud HTTPS sẵn sàng)";
     } else if (isCurrentUserAdmin) {
       els.cameraStatus.textContent = "Đã tắt · Dùng webcam (Quản trị)";
     } else {
@@ -3594,6 +3624,7 @@ function stopCamera(message = "") {
   cameraVersion++;
   aiVersion++;
   aiLoopActive = false;
+  cloudCamActive = false;
   clearCameraTimers();
   if (!isCurrentUserAdmin) cocoAlertWasPushed = tmHazardAlertPushed = false;
   stopCocoAi(false);
@@ -3612,6 +3643,7 @@ function stopCamera(message = "") {
   video.load();
   video.style.display = "none";
   els.camImg.onload = els.camImg.onerror = null;
+  els.camImg.removeAttribute("crossorigin");
   els.camImg.removeAttribute("src");
   els.camImg.style.display = "none";
   els.camPlaceholder.innerHTML = defaultPlaceholder;
@@ -3629,13 +3661,14 @@ function stopCamera(message = "") {
 async function startCamera(mode = "auto") {
   if (mode !== "auto" && !requireAdmin("configureCamera")) return;
   const url = mode === "webcam" ? null : usableAddress(cameraAddress());
-  if (!url && mode === "station") {
+  const useCloud = mode !== "webcam" && !url && hasCloudFrame();
+  if (!url && !useCloud && mode === "station") {
     showPopup("Kiểm tra địa chỉ camera. Trên HTTPS, hãy dùng luồng HTTPS hoặc webcam (chỉ Quản trị).");
     return;
   }
 
   // CHẶN KHÁCH TỰ MỞ WEBCAM SELFIE: Khi ở chế độ Khách và không có luồng trạm hợp lệ -> giữ Camera TẮT + hiện thông báo
-  if (!url && !isCurrentUserAdmin) {
+  if (!url && !useCloud && !isCurrentUserAdmin) {
     if (els.camOn.disabled) stopCamera();
     els.camOn.disabled = false;
     els.camOff.disabled = true;
@@ -3652,9 +3685,9 @@ async function startCamera(mode = "auto") {
   const ticket = ++cameraVersion;
   els.camOn.disabled = true;
   els.camOff.disabled = false;
-  const label = url ? "Camera tại trạm" : "Webcam (Quản trị)";
+  const label = url ? "Camera tại trạm" : (useCloud ? "ESP32-CAM (Cloud HTTPS)" : "Webcam (Quản trị)");
   els.cameraStatus.textContent = "Đang kết nối · " + label;
-  els.camPlaceholder.textContent = url
+  els.camPlaceholder.textContent = (url || useCloud)
     ? "Đang chờ hình ảnh từ trạm…"
     : "Cho phép sử dụng webcam trên thiết bị này để test AI (Quản trị).";
 
@@ -3671,18 +3704,29 @@ async function startCamera(mode = "auto") {
     els.cameraStatus.textContent = "Đang xem trực tiếp · " + label;
   };
 
-  if (url) {
+  if (url || useCloud) {
     const img = els.camImg;
     const checkImage = () => {
       if (img.naturalWidth && img.naturalHeight) ready(img);
     };
-    if (isCurrentUserAdmin) img.crossOrigin = "anonymous";
-    else img.removeAttribute("crossorigin");
+    if (useCloud) {
+      cloudCamActive = true;
+      img.removeAttribute("crossorigin");
+    } else {
+      cloudCamActive = false;
+      if (isCurrentUserAdmin) img.crossOrigin = "anonymous";
+      else img.removeAttribute("crossorigin");
+    }
     img.onload = checkImage;
-    img.onerror = () => fail("Không đọc được hình ảnh. Kiểm tra đường dẫn, kết nối và cấu hình CORS của trạm.");
+    img.onerror = () => fail(
+      useCloud
+        ? "Không đọc được khung ảnh Cloud từ ESP32-CAM."
+        : "Không đọc được hình ảnh. Kiểm tra đường dẫn, kết nối và cấu hình CORS của trạm."
+    );
     firstFramePoll = setInterval(checkImage, 250);
     cameraTimer = setTimeout(() => fail("Trạm chưa trả hình ảnh. Hãy thử bật lại camera."), 15000);
-    img.src = url;
+    img.src = useCloud ? cloudCamFrame : url;
+    checkImage();
     return;
   }
 
