@@ -5,7 +5,7 @@
  * =========================================================================
  */
 
-let ref, onValue, set, push, remove, signInWithEmailAndPassword, signOut;
+let ref, onValue, set, push, remove, get, update, signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile, signOut;
 let firebaseOnline = false;
 let readDenied = false;
 const telemetryStops = [];
@@ -24,26 +24,37 @@ const firebaseConfig = {
 };
 
 /*
- * GỢI Ý FIREBASE REALTIME DATABASE RULES CHUẨN PHÂN QUYỀN (Khách / Admin):
- * - Khách (không đăng nhập) cần đọc được: /sensors, /alert, /robot_data, /esp_status, /esp_cam
- *   và được ghi (push) vào: /sos_alerts
- * - Chỉ Admin (auth != null && auth.token.email === 'admin@pwalink.com') mới được ghi /robot_control,
- *   /alert (từ Web AI), /esp_cam và đọc/xóa danh sách /sos_alerts.
+ * GỢI Ý FIREBASE REALTIME DATABASE RULES CHUẨN PHÂN QUYỀN (Khách / Cư dân / Admin):
+ * - Khách (chưa đăng nhập) đọc được: /sensors, /alert, /robot_data, /esp_status, /esp_cam
+ *   và gửi được vào: /sos_alerts
+ * - Cư dân đã đăng nhập (auth != null) đọc/ghi hồ sơ của chính mình tại /users/$uid
+ *   và ghi lịch sử đăng ký/đăng nhập vào /auth_logs
+ * - Admin (auth.token.email == 'admin@pwalink.com') toàn quyền /robot_control, /alert, /esp_cam,
+ *   đọc/xóa /sos_alerts, /users và /auth_logs.
  *
  * Mẫu Rules (Firebase Console -> Realtime Database -> Rules):
  * {
  *   "rules": {
- *     "sensors":      { ".read": true,  ".write": false },
- *     "robot_data":   { ".read": true,  ".write": false },
- *     "esp_status":   { ".read": true,  ".write": false },
- *     "esp_cam":      { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
- *     "alert":        { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
- *     "robot_control":{ ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
- *     "sos_alerts":   { ".read": "auth != null && auth.token.email == 'admin@pwalink.com'", ".write": true }
+ *     "sensors":       { ".read": true,  ".write": false },
+ *     "robot_data":    { ".read": true,  ".write": false },
+ *     "esp_status":    { ".read": true,  ".write": false },
+ *     "esp_cam":       { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
+ *     "alert":         { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
+ *     "robot_control": { ".read": true,  ".write": "auth != null && auth.token.email == 'admin@pwalink.com'" },
+ *     "sos_alerts":    { ".read": "auth != null && auth.token.email == 'admin@pwalink.com'", ".write": true },
+ *     "users": {
+ *       ".read": "auth != null && auth.token.email == 'admin@pwalink.com'",
+ *       "$uid": {
+ *         ".read": "auth != null && (auth.uid == $uid || auth.token.email == 'admin@pwalink.com')",
+ *         ".write": "auth != null && (auth.uid == $uid || auth.token.email == 'admin@pwalink.com')"
+ *       }
+ *     },
+ *     "auth_logs": {
+ *       ".read": "auth != null && auth.token.email == 'admin@pwalink.com'",
+ *       ".write": "auth != null"
+ *     }
  *   }
  * }
- * (Lưu ý: nếu ESP32 ghi lên RTDB bằng Database Secret hoặc chế độ test, Secret luôn có quyền admin;
- *  còn nếu dùng REST không token thì giữ .write phù hợp cho các node phần cứng.)
  */
 
 const ADMIN_EMAILS = ["admin@pwalink.com"];
@@ -80,7 +91,15 @@ const GUEST_NO_CAM_MSG = "Chưa có luồng camera HTTPS từ trạm. Vui lòng 
 let db = null;
 let auth = null;
 let currentUser = null;
+let currentUserProfile = null;
 let isCurrentUserAdmin = false;
+let authModalMode = "login";
+let skipNextLoginLog = false;
+let usersUnsubscribe = null;
+let authLogsUnsubscribe = null;
+let userProfileUnsubscribe = null;
+let adminUsersCache = [];
+let adminAuthLogsCache = [];
 
 function isAdminEmail(email) {
   return ADMIN_EMAILS.includes(String(email || "").trim().toLowerCase());
@@ -145,7 +164,36 @@ const els = {
   chartWait: document.getElementById("chart-wait"),
   sosState: document.getElementById("sos-state"),
   btnAdminLogin: document.getElementById("btn-admin-login"),
+  userProfilePill: document.getElementById("user-profile-pill"),
+  btnEditProfile: document.getElementById("btn-edit-profile"),
+  btnViewUsers: document.getElementById("btn-view-users"),
+  usersCountBadge: document.getElementById("users-count-badge"),
+  stationUserLabel: document.getElementById("station-user-label"),
   btnCloseAuth: document.getElementById("btn-close-auth"),
+  usersModal: document.getElementById("users-modal"),
+  btnCloseUsers: document.getElementById("btn-close-users"),
+  usersAdminNotice: document.getElementById("users-admin-notice"),
+  statTotalUsers: document.getElementById("stat-total-users"),
+  statCitizenUsers: document.getElementById("stat-citizen-users"),
+  statTotalAuthLogs: document.getElementById("stat-total-auth-logs"),
+  tabAdminUsers: document.getElementById("tab-admin-users"),
+  tabAdminAuthlogs: document.getElementById("tab-admin-authlogs"),
+  inputSearchUsers: document.getElementById("input-search-users"),
+  btnExportUsersCsv: document.getElementById("btn-export-users-csv"),
+  panelAdminUsers: document.getElementById("panel-admin-users"),
+  usersListTbody: document.getElementById("users-list-tbody"),
+  panelAdminAuthlogs: document.getElementById("panel-admin-authlogs"),
+  authLogsTbody: document.getElementById("auth-logs-tbody"),
+  profileModal: document.getElementById("profile-modal"),
+  btnCloseProfile: document.getElementById("btn-close-profile"),
+  profileEmailDisplay: document.getElementById("profile-email-display"),
+  profileForm: document.getElementById("profile-form"),
+  profileFullname: document.getElementById("profile-fullname"),
+  profilePhone: document.getElementById("profile-phone"),
+  profileHousehold: document.getElementById("profile-household"),
+  profileAddress: document.getElementById("profile-address"),
+  btnSaveProfile: document.getElementById("btn-save-profile"),
+  profileStatus: document.getElementById("profile-status"),
   apkHeaderWrap: document.getElementById("apk-header-wrap"),
   btnDownloadApk: document.getElementById("btn-download-apk"),
   btnDownloadApkCard: document.getElementById("btn-download-apk-card"),
@@ -228,9 +276,21 @@ const els = {
   btnCloseSosList: document.getElementById("btn-close-sos-list"),
   sosListTbody: document.getElementById("sos-list-tbody"),
   authOverlay: document.getElementById("auth-overlay"),
+  authModalTitle: document.getElementById("auth-modal-title"),
+  authModalSubtitle: document.getElementById("auth-modal-subtitle"),
+  tabAuthLogin: document.getElementById("tab-auth-login"),
+  tabAuthRegister: document.getElementById("tab-auth-register"),
+  authRegisterFields: document.getElementById("auth-register-fields"),
+  authFullname: document.getElementById("auth-fullname"),
+  authPhone: document.getElementById("auth-phone"),
+  authHousehold: document.getElementById("auth-household"),
+  authAddress: document.getElementById("auth-address"),
   authForm: document.getElementById("auth-form"),
   authEmail: document.getElementById("auth-email"),
   authPassword: document.getElementById("auth-password"),
+  authConfirmWrap: document.getElementById("auth-confirm-wrap"),
+  authPasswordConfirm: document.getElementById("auth-password-confirm"),
+  authModeHint: document.getElementById("auth-mode-hint"),
   btnLogin: document.getElementById("btn-login"),
   authError: document.getElementById("auth-error")
 };
@@ -1680,7 +1740,34 @@ function attachSosListListener() {
         </td>
       `;
       tr.cells[0].textContent = item.timeLocal || item.time || "--";
-      tr.cells[1].textContent = item.email && item.email !== "anonymous" ? item.email : "Khách";
+      const contactCell = tr.cells[1];
+      const nameText = item.fullName
+        ? item.fullName
+        : (item.email && item.email !== "anonymous" ? item.email : "Khách chưa đăng nhập");
+      const nameStrong = document.createElement("strong");
+      nameStrong.textContent = nameText;
+      contactCell.appendChild(nameStrong);
+      if (item.phone) {
+        const phoneSub = document.createElement("span");
+        phoneSub.className = "cell-sub";
+        const phoneA = document.createElement("a");
+        phoneA.className = "phone-link";
+        phoneA.href = `tel:${String(item.phone).replace(/[^\d+]/g, "")}`;
+        phoneA.textContent = `📞 ${item.phone}`;
+        phoneSub.appendChild(phoneA);
+        contactCell.appendChild(phoneSub);
+      }
+      if (item.address) {
+        const addrSub = document.createElement("span");
+        addrSub.className = "cell-sub";
+        addrSub.textContent = `📍 ${item.address}${item.householdNote ? ` (${item.householdNote})` : ""}`;
+        contactCell.appendChild(addrSub);
+      } else if (item.fullName && item.email && item.email !== "anonymous") {
+        const emailSub = document.createElement("span");
+        emailSub.className = "cell-sub";
+        emailSub.textContent = item.email;
+        contactCell.appendChild(emailSub);
+      }
       tr.querySelector("[data-del-sos]").dataset.delSos = id;
       els.sosListTbody.appendChild(tr);
     });
@@ -1784,7 +1871,12 @@ async function triggerSOS() {
       lng,
       time: new Date().toISOString(),
       timeLocal: new Date().toLocaleString("vi-VN"),
-      email: currentUser ? currentUser.email : "anonymous"
+      uid: currentUser ? currentUser.uid : null,
+      email: currentUser ? currentUser.email : "anonymous",
+      fullName: currentUserProfile?.fullName || currentUser?.displayName || "",
+      phone: currentUserProfile?.phone || "",
+      address: currentUserProfile?.address || "",
+      householdNote: currentUserProfile?.householdNote || ""
     }).then(() => {
       if (attempt === sosAttempt) els.sosState.textContent = "Đã gửi tín hiệu SOS";
     }).catch((err) => {
@@ -1832,17 +1924,412 @@ function formatAuthError(err) {
   return `Không đăng nhập được${code ? ` (${code})` : ""}. Kiểm tra mạng và thử lại.`;
 }
 
+function validatePhoneVi(phone) {
+  const cleaned = String(phone || "").replace(/[\s.-]/g, "");
+  return /^(0|\+84)\d{8,10}$/.test(cleaned);
+}
+
+function normalizePhoneDisplay(phone) {
+  return String(phone || "").trim().replace(/\s+/g, " ");
+}
+
+function getShortDeviceLabel() {
+  const { isStandalone, isIos, isAndroid } = detectClientPlatform();
+  if (isAndroid) return isStandalone ? "Android (APK)" : "Android (Web)";
+  if (isIos) return isStandalone ? "iPhone/iPad (PWA)" : "iPhone/iPad (Web)";
+  return isStandalone ? "Máy tính (App)" : "Máy tính (Web)";
+}
+
+function setAuthModalMode(mode) {
+  authModalMode = mode === "register" ? "register" : "login";
+  const isReg = authModalMode === "register";
+  if (els.tabAuthLogin) els.tabAuthLogin.classList.toggle("active", !isReg);
+  if (els.tabAuthRegister) els.tabAuthRegister.classList.toggle("active", isReg);
+  if (els.authRegisterFields) els.authRegisterFields.hidden = !isReg;
+  if (els.authConfirmWrap) els.authConfirmWrap.hidden = !isReg;
+
+  if (els.authFullname) els.authFullname.required = isReg;
+  if (els.authPhone) els.authPhone.required = isReg;
+  if (els.authAddress) els.authAddress.required = isReg;
+  if (els.authPasswordConfirm) els.authPasswordConfirm.required = isReg;
+  if (els.authPassword) els.authPassword.autocomplete = isReg ? "new-password" : "current-password";
+
+  if (els.authModalTitle) {
+    els.authModalTitle.textContent = isReg ? "📝 Đăng ký Tài khoản Người dân" : "🔑 Đăng nhập PWA-LINK";
+  }
+  if (els.authModalSubtitle) {
+    els.authModalSubtitle.textContent = isReg
+      ? "Điền họ tên, số điện thoại và nơi ở để đội cứu hộ liên hệ kịp thời khi bạn gửi SOS."
+      : "Đăng nhập tài khoản Người dân hoặc Quản trị viên trạm PWA-LINK.";
+  }
+  if (els.authModeHint) {
+    els.authModeHint.textContent = isReg
+      ? "Thông tin của bạn được bảo mật và chỉ hiển thị cho Quản trị viên trạm khi cần cứu hộ."
+      : "Chưa có tài khoản? Chuyển sang tab 📝 Đăng ký ở trên (chỉ mất 20 giây).";
+  }
+  if (els.btnLogin) els.btnLogin.textContent = isReg ? "Tạo tài khoản" : "Đăng nhập";
+  if (els.authError) els.authError.textContent = "";
+}
+
+function clearAuthFormInputs() {
+  if (els.authFullname) els.authFullname.value = "";
+  if (els.authPhone) els.authPhone.value = "";
+  if (els.authHousehold) els.authHousehold.value = "";
+  if (els.authAddress) els.authAddress.value = "";
+  if (els.authEmail) els.authEmail.value = "";
+  if (els.authPassword) els.authPassword.value = "";
+  if (els.authPasswordConfirm) els.authPasswordConfirm.value = "";
+  if (els.authError) els.authError.textContent = "";
+}
+
+function updateSignedInHeader() {
+  if (!currentUser) {
+    if (els.userProfilePill) els.userProfilePill.textContent = "👤 Khách";
+    if (els.stationUserLabel) els.stationUserLabel.textContent = "";
+    return;
+  }
+  const roleIcon = isCurrentUserAdmin ? "👑" : "👤";
+  const displayName = isCurrentUserAdmin
+    ? "Quản trị viên"
+    : (currentUserProfile?.fullName || currentUser.displayName || currentUser.email);
+  if (els.userProfilePill) {
+    els.userProfilePill.textContent = `${roleIcon} ${displayName}`;
+    els.userProfilePill.title = `${currentUser.email || ""}${currentUserProfile?.address ? " • " + currentUserProfile.address : ""}`;
+  }
+  if (els.stationUserLabel) {
+    els.stationUserLabel.textContent = `${isCurrentUserAdmin ? "Quản trị" : displayName} · `;
+  }
+}
+
+async function logAuthActivity(user, profile, action) {
+  if (!db || !user) return;
+  const nowIso = new Date().toISOString();
+  const nowVi = new Date().toLocaleString("vi-VN");
+  const role = isAdminEmail(user.email) ? "admin" : "citizen";
+  try {
+    await push(ref(db, "auth_logs"), {
+      uid: user.uid,
+      email: user.email || "",
+      fullName: profile?.fullName || user.displayName || (role === "admin" ? "Quản trị viên" : ""),
+      phone: profile?.phone || "",
+      address: profile?.address || "",
+      householdNote: profile?.householdNote || "",
+      role,
+      action,
+      ts: Date.now(),
+      time: nowIso,
+      timeLocal: nowVi,
+      device: getShortDeviceLabel()
+    });
+  } catch (err) {
+    console.warn("Ghi /auth_logs cần mở Rules cho user đã đăng nhập:", err?.code || err);
+  }
+}
+
+async function saveUserProfileOnAuth(user, regFields, isNewRegistration) {
+  if (!db || !user) return null;
+  const nowIso = new Date().toISOString();
+  const nowVi = new Date().toLocaleString("vi-VN");
+  const role = isAdminEmail(user.email) ? "admin" : "citizen";
+  const userRef = ref(db, `users/${user.uid}`);
+
+  let existing = null;
+  if (!isNewRegistration) {
+    try {
+      const snap = await get(userRef);
+      if (snap.exists()) existing = snap.val();
+    } catch (err) {
+      console.warn("Đọc /users/$uid:", err?.code || err);
+    }
+  }
+
+  const profilePayload = {
+    uid: user.uid,
+    email: user.email || "",
+    role,
+    fullName: regFields?.fullName || existing?.fullName || user.displayName || (role === "admin" ? "Quản trị viên" : ""),
+    phone: regFields?.phone || existing?.phone || "",
+    address: regFields?.address || existing?.address || "",
+    householdNote: regFields?.householdNote ?? existing?.householdNote ?? "",
+    createdAt: existing?.createdAt || nowIso,
+    createdAtLocal: existing?.createdAtLocal || nowVi,
+    lastLoginAt: nowIso,
+    lastLoginLocal: nowVi,
+    loginCount: Number(existing?.loginCount || 0) + 1,
+    device: getShortDeviceLabel()
+  };
+
+  try {
+    await set(userRef, profilePayload);
+  } catch (err) {
+    console.warn("Lưu /users/$uid cần mở Rules cho chính user:", err?.code || err);
+  }
+  currentUserProfile = profilePayload;
+  updateSignedInHeader();
+  return profilePayload;
+}
+
+function showUsersNotice(text) {
+  if (!els.usersAdminNotice) return;
+  if (!text) {
+    els.usersAdminNotice.hidden = true;
+    els.usersAdminNotice.textContent = "";
+    return;
+  }
+  els.usersAdminNotice.hidden = false;
+  els.usersAdminNotice.textContent = text;
+}
+
+function updateUsersStatsAndBadge() {
+  const totalUsers = adminUsersCache.length;
+  const citizenCount = adminUsersCache.filter((u) => u.role !== "admin" && !isAdminEmail(u.email)).length;
+  const totalLogs = adminAuthLogsCache.length;
+  if (els.usersCountBadge) els.usersCountBadge.textContent = String(totalUsers);
+  if (els.statTotalUsers) els.statTotalUsers.textContent = String(totalUsers);
+  if (els.statCitizenUsers) els.statCitizenUsers.textContent = String(citizenCount);
+  if (els.statTotalAuthLogs) els.statTotalAuthLogs.textContent = String(totalLogs);
+}
+
+function matchesUserSearch(item, q) {
+  if (!q) return true;
+  const haystack = [item.fullName, item.phone, item.address, item.householdNote, item.email, item.device]
+    .map((v) => String(v || "").toLowerCase())
+    .join(" ");
+  return haystack.includes(q);
+}
+
+function renderAdminUsersTable(query = "") {
+  if (!els.usersListTbody) return;
+  const q = String(query || "").trim().toLowerCase();
+  const rows = adminUsersCache.filter((u) => matchesUserSearch(u, q));
+  els.usersListTbody.replaceChildren();
+  if (rows.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.style.color = "var(--muted)";
+    td.style.textAlign = "center";
+    td.textContent = q ? "Không tìm thấy người dùng phù hợp." : "Chưa có tài khoản người dân nào đăng ký.";
+    tr.appendChild(td);
+    els.usersListTbody.appendChild(tr);
+    return;
+  }
+
+  rows.forEach((u) => {
+    const tr = document.createElement("tr");
+    const isAdm = u.role === "admin" || isAdminEmail(u.email);
+
+    const tdName = document.createElement("td");
+    const strongName = document.createElement("strong");
+    strongName.textContent = u.fullName || "(Chưa cập nhật tên)";
+    tdName.appendChild(strongName);
+
+    const tdPhone = document.createElement("td");
+    if (u.phone) {
+      const a = document.createElement("a");
+      a.className = "phone-link";
+      a.href = `tel:${String(u.phone).replace(/[^\d+]/g, "")}`;
+      a.textContent = u.phone;
+      tdPhone.appendChild(a);
+    } else {
+      tdPhone.textContent = "--";
+    }
+
+    const tdAddr = document.createElement("td");
+    tdAddr.style.whiteSpace = "normal";
+    tdAddr.style.maxWidth = "250px";
+    tdAddr.textContent = u.address || "--";
+    if (u.householdNote) {
+      const sub = document.createElement("span");
+      sub.className = "cell-sub";
+      sub.textContent = `🏠 ${u.householdNote}`;
+      tdAddr.appendChild(sub);
+    }
+
+    const tdEmail = document.createElement("td");
+    const emailTxt = document.createElement("div");
+    emailTxt.textContent = u.email || "--";
+    const roleBadge = document.createElement("span");
+    roleBadge.className = `tag ${isAdm ? "tag-admin" : "tag-citizen"}`;
+    roleBadge.textContent = isAdm ? "Quản trị" : "Người dân";
+    tdEmail.appendChild(emailTxt);
+    tdEmail.appendChild(roleBadge);
+
+    const tdTime = document.createElement("td");
+    const regLine = document.createElement("div");
+    regLine.textContent = `ĐK: ${u.createdAtLocal || "--"}`;
+    const lastLine = document.createElement("span");
+    lastLine.className = "cell-sub";
+    lastLine.textContent = `ĐN gần nhất: ${u.lastLoginLocal || "--"} (${u.loginCount || 1} lần)`;
+    tdTime.appendChild(regLine);
+    tdTime.appendChild(lastLine);
+
+    const tdAction = document.createElement("td");
+    if (!isAdm) {
+      const delBtn = document.createElement("button");
+      delBtn.className = "btn-danger";
+      delBtn.style.cssText = "padding:4px 9px; font-size:11.5px; min-height:30px;";
+      delBtn.textContent = "🗑️ Xóa hồ sơ";
+      delBtn.dataset.delUser = u.uid;
+      tdAction.appendChild(delBtn);
+    } else {
+      tdAction.textContent = "Quản trị";
+      tdAction.style.color = "var(--muted)";
+    }
+
+    tr.append(tdName, tdPhone, tdAddr, tdEmail, tdTime, tdAction);
+    els.usersListTbody.appendChild(tr);
+  });
+}
+
+function renderAdminAuthLogsTable(query = "") {
+  if (!els.authLogsTbody) return;
+  const q = String(query || "").trim().toLowerCase();
+  const rows = adminAuthLogsCache.filter((item) => matchesUserSearch(item, q));
+  els.authLogsTbody.replaceChildren();
+  if (rows.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 5;
+    td.style.color = "var(--muted)";
+    td.style.textAlign = "center";
+    td.textContent = q ? "Không có lịch sử khớp từ khóa." : "Chưa có lịch sử đăng ký / đăng nhập nào.";
+    tr.appendChild(td);
+    els.authLogsTbody.appendChild(tr);
+    return;
+  }
+
+  rows.forEach((item) => {
+    const tr = document.createElement("tr");
+
+    const tdTime = document.createElement("td");
+    tdTime.textContent = item.timeLocal || item.time || "--";
+
+    const tdAct = document.createElement("td");
+    const span = document.createElement("span");
+    if (item.action === "register") {
+      span.className = "tag tag-reg";
+      span.textContent = "📝 Đăng ký mới";
+    } else if (item.action === "profile_update") {
+      span.className = "tag tag-edit";
+      span.textContent = "✏️ Cập nhật hồ sơ";
+    } else {
+      span.className = "tag tag-login";
+      span.textContent = "🔑 Đăng nhập";
+    }
+    tdAct.appendChild(span);
+
+    const tdPerson = document.createElement("td");
+    const nEl = document.createElement("strong");
+    nEl.textContent = item.fullName || "(Chưa rõ tên)";
+    const eEl = document.createElement("span");
+    eEl.className = "cell-sub";
+    eEl.textContent = `${item.email || "--"} (${item.role === "admin" ? "Quản trị" : "Người dân"})`;
+    tdPerson.append(nEl, eEl);
+
+    const tdContact = document.createElement("td");
+    tdContact.style.whiteSpace = "normal";
+    tdContact.style.maxWidth = "250px";
+    const pEl = document.createElement("div");
+    pEl.textContent = item.phone ? `📞 ${item.phone}` : "--";
+    const aEl = document.createElement("span");
+    aEl.className = "cell-sub";
+    aEl.textContent = item.address ? `📍 ${item.address}` : "Chưa cập nhật nơi ở";
+    tdContact.append(pEl, aEl);
+
+    const tdDev = document.createElement("td");
+    tdDev.textContent = item.device || "--";
+
+    tr.append(tdTime, tdAct, tdPerson, tdContact, tdDev);
+    els.authLogsTbody.appendChild(tr);
+  });
+}
+
+function attachCurrentUserProfileListener(user) {
+  userProfileUnsubscribe?.();
+  userProfileUnsubscribe = null;
+  currentUserProfile = null;
+  if (!db || !user) return;
+  userProfileUnsubscribe = onValue(
+    ref(db, `users/${user.uid}`),
+    (snap) => {
+      const val = snap.val();
+      if (val && typeof val === "object") {
+        currentUserProfile = val;
+        updateSignedInHeader();
+      }
+    },
+    (err) => console.warn("Không đọc được /users/$uid:", err?.code || err)
+  );
+}
+
+function attachAdminUsersListeners() {
+  if (!db || !requireAdmin("attachAdminUsersListeners")) return;
+  usersUnsubscribe?.();
+  authLogsUnsubscribe?.();
+  showUsersNotice("");
+
+  usersUnsubscribe = onValue(
+    ref(db, "users"),
+    (snap) => {
+      if (!isCurrentUserAdmin) return;
+      const val = snap.val() || {};
+      adminUsersCache = Object.entries(val)
+        .filter(([, v]) => v && typeof v === "object")
+        .map(([uid, v]) => ({ uid, ...v }))
+        .sort((a, b) => String(b.lastLoginAt || b.createdAt || "").localeCompare(String(a.lastLoginAt || a.createdAt || "")));
+      updateUsersStatsAndBadge();
+      renderAdminUsersTable(els.inputSearchUsers?.value || "");
+    },
+    (err) => {
+      console.warn("Lỗi đọc /users:", err);
+      showUsersNotice("⚠️ Firebase RTDB chưa cấp quyền đọc nhánh /users cho Admin — hãy cập nhật Firebase Rules theo hướng dẫn.");
+    }
+  );
+
+  authLogsUnsubscribe = onValue(
+    ref(db, "auth_logs"),
+    (snap) => {
+      if (!isCurrentUserAdmin) return;
+      const val = snap.val() || {};
+      adminAuthLogsCache = Object.entries(val)
+        .filter(([, v]) => v && typeof v === "object")
+        .map(([id, v]) => ({ id, ...v }))
+        .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0))
+        .slice(0, 200);
+      updateUsersStatsAndBadge();
+      renderAdminAuthLogsTable(els.inputSearchUsers?.value || "");
+    },
+    (err) => {
+      console.warn("Lỗi đọc /auth_logs:", err);
+      showUsersNotice("⚠️ Firebase RTDB chưa cấp quyền đọc nhánh /auth_logs cho Admin — hãy cập nhật Firebase Rules theo hướng dẫn.");
+    }
+  );
+}
+
 function applyRoleUI(user) {
   const wasAdmin = isCurrentUserAdmin;
   currentUser = user;
   isCurrentUserAdmin = Boolean(user && isAdminEmail(user.email));
+  document.body.classList.toggle("is-signed-in", Boolean(user));
   document.body.classList.toggle("role-admin", isCurrentUserAdmin);
   document.body.classList.toggle("role-user", !isCurrentUserAdmin);
   els.userEmailBadge.textContent = isCurrentUserAdmin ? user.email : "";
 
-  if (isCurrentUserAdmin) {
+  if (user) {
     if (els.authOverlay.open) els.authOverlay.close();
+    attachCurrentUserProfileListener(user);
+  } else {
+    userProfileUnsubscribe?.();
+    userProfileUnsubscribe = null;
+    currentUserProfile = null;
+    els.profileModal?.classList.remove("open");
+  }
+  updateSignedInHeader();
+
+  if (isCurrentUserAdmin) {
     attachSosListListener();
+    attachAdminUsersListeners();
   } else {
     if (wasAdmin) {
       haltAutoControlsOnExit(true);
@@ -1875,6 +2362,17 @@ function applyRoleUI(user) {
     els.sosListTbody.replaceChildren();
     sosUnsubscribe?.();
     sosUnsubscribe = null;
+
+    els.usersModal?.classList.remove("open");
+    els.usersListTbody?.replaceChildren();
+    els.authLogsTbody?.replaceChildren();
+    adminUsersCache = [];
+    adminAuthLogsCache = [];
+    updateUsersStatsAndBadge();
+    usersUnsubscribe?.();
+    usersUnsubscribe = null;
+    authLogsUnsubscribe?.();
+    authLogsUnsubscribe = null;
   }
 
   if (wasAdmin !== isCurrentUserAdmin) {
@@ -1893,37 +2391,106 @@ function applyRoleUI(user) {
   requestAnimationFrame(() => { map?.invalidateSize(); sensorChart?.resize(); });
 }
 
+if (els.tabAuthLogin) els.tabAuthLogin.addEventListener("click", () => setAuthModalMode("login"));
+if (els.tabAuthRegister) els.tabAuthRegister.addEventListener("click", () => setAuthModalMode("register"));
+
 els.btnAdminLogin.addEventListener("click", () => {
-  els.authEmail.value = "";
-  els.authPassword.value = "";
+  clearAuthFormInputs();
+  setAuthModalMode("login");
   els.authError.textContent = auth ? "" : "Đang chờ kết nối dịch vụ xác thực Firebase.";
   els.authOverlay.showModal();
 });
 els.btnCloseAuth.addEventListener("click", () => els.authOverlay.close());
 els.authOverlay.addEventListener("close", () => {
   if (els.authOverlay.open) return;
-  els.authEmail.value = "";
-  els.authPassword.value = "";
-  els.authError.textContent = "";
+  clearAuthFormInputs();
+  setAuthModalMode("login");
 });
 els.authOverlay.addEventListener("cancel", (e) => {
   if (els.btnLogin.disabled) e.preventDefault();
 });
+
 els.authForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!auth || !isAdminEmail(els.authEmail.value)) {
-    els.authError.textContent = auth ? "Chỉ tài khoản quản trị được đăng nhập." : "Chưa kết nối Firebase. Hãy kiểm tra mạng.";
+  if (!auth) {
+    els.authError.textContent = "Chưa kết nối Firebase. Hãy kiểm tra mạng.";
     return;
   }
   if (els.btnLogin.disabled) return;
+
+  const email = els.authEmail.value.trim();
+  const password = els.authPassword.value;
+
+  if (authModalMode === "register") {
+    const fullName = String(els.authFullname?.value || "").trim();
+    const phone = normalizePhoneDisplay(els.authPhone?.value || "");
+    const householdNote = String(els.authHousehold?.value || "").trim();
+    const address = String(els.authAddress?.value || "").trim();
+    const confirmPw = els.authPasswordConfirm?.value || "";
+
+    if (fullName.length < 2) {
+      els.authError.textContent = "Vui lòng nhập họ và tên đầy đủ (tối thiểu 2 ký tự).";
+      return;
+    }
+    if (!validatePhoneVi(phone)) {
+      els.authError.textContent = "Số điện thoại chưa đúng định dạng Việt Nam (VD: 0912345678).";
+      return;
+    }
+    if (address.length < 4) {
+      els.authError.textContent = "Vui lòng nhập nơi ở / địa chỉ chi tiết để hỗ trợ cứu hộ.";
+      return;
+    }
+    if (password.length < 6) {
+      els.authError.textContent = "Mật khẩu phải có ít nhất 6 ký tự.";
+      return;
+    }
+    if (password !== confirmPw) {
+      els.authError.textContent = "Mật khẩu nhập lại chưa khớp!";
+      return;
+    }
+    if (isAdminEmail(email)) {
+      els.authError.textContent = "Email quản trị không dùng để đăng ký mới tại đây.";
+      return;
+    }
+
+    els.btnLogin.disabled = els.btnCloseAuth.disabled = true;
+    els.authError.textContent = "";
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      try {
+        await updateProfile(cred.user, { displayName: fullName });
+      } catch (_) {}
+      skipNextLoginLog = true;
+      const profile = await saveUserProfileOnAuth(
+        cred.user,
+        { fullName, phone, householdNote, address },
+        true
+      );
+      await logAuthActivity(cred.user, profile, "register");
+      if (els.authOverlay.open) els.authOverlay.close();
+      showPopup(`✅ Đăng ký thành công! Chào mừng ${fullName} đến với PWA-LINK.`);
+    } catch (err) {
+      els.authError.textContent = formatAuthError(err);
+    } finally {
+      els.btnLogin.disabled = els.btnCloseAuth.disabled = false;
+    }
+    return;
+  }
+
   els.btnLogin.disabled = els.btnCloseAuth.disabled = true;
   els.authError.textContent = "";
   try {
-    const result = await signInWithEmailAndPassword(auth, els.authEmail.value.trim(), els.authPassword.value);
-    if (!isAdminEmail(result.user.email)) {
-      await signOut(auth);
-      els.authError.textContent = "Tài khoản không có quyền quản trị.";
+    const result = await signInWithEmailAndPassword(auth, email, password);
+    const profile = await saveUserProfileOnAuth(result.user, null, false);
+    if (!skipNextLoginLog) {
+      await logAuthActivity(result.user, profile, "login");
     }
+    skipNextLoginLog = false;
+    if (els.authOverlay.open) els.authOverlay.close();
+    const helloName = isAdminEmail(result.user.email)
+      ? "👑 Đã đăng nhập Quản trị viên!"
+      : `✅ Chào mừng ${profile?.fullName || result.user.displayName || result.user.email}!`;
+    showPopup(helloName);
   } catch (err) {
     els.authError.textContent = formatAuthError(err);
   } finally {
@@ -1931,15 +2498,152 @@ els.authForm.addEventListener("submit", async (e) => {
   }
 });
 
+if (els.btnEditProfile) {
+  els.btnEditProfile.addEventListener("click", () => {
+    if (!currentUser) return;
+    if (els.profileEmailDisplay) {
+      els.profileEmailDisplay.textContent = `Tài khoản: ${currentUser.email} (${isCurrentUserAdmin ? "Quản trị viên" : "Người dân"})`;
+    }
+    if (els.profileFullname) els.profileFullname.value = currentUserProfile?.fullName || currentUser.displayName || "";
+    if (els.profilePhone) els.profilePhone.value = currentUserProfile?.phone || "";
+    if (els.profileHousehold) els.profileHousehold.value = currentUserProfile?.householdNote || "";
+    if (els.profileAddress) els.profileAddress.value = currentUserProfile?.address || "";
+    if (els.profileStatus) els.profileStatus.textContent = "";
+    els.profileModal?.classList.add("open");
+  });
+}
+if (els.btnCloseProfile) {
+  els.btnCloseProfile.addEventListener("click", () => els.profileModal?.classList.remove("open"));
+}
+if (els.profileForm) {
+  els.profileForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!currentUser || !db) return;
+    const fullName = String(els.profileFullname?.value || "").trim();
+    const phone = normalizePhoneDisplay(els.profilePhone?.value || "");
+    const householdNote = String(els.profileHousehold?.value || "").trim();
+    const address = String(els.profileAddress?.value || "").trim();
+
+    if (fullName.length < 2) {
+      if (els.profileStatus) els.profileStatus.textContent = "⚠️ Họ tên phải có ít nhất 2 ký tự.";
+      return;
+    }
+    if (!validatePhoneVi(phone)) {
+      if (els.profileStatus) els.profileStatus.textContent = "⚠️ Số điện thoại không đúng định dạng Việt Nam.";
+      return;
+    }
+    if (address.length < 4) {
+      if (els.profileStatus) els.profileStatus.textContent = "⚠️ Vui lòng nhập nơi ở chi tiết.";
+      return;
+    }
+
+    if (els.btnSaveProfile) els.btnSaveProfile.disabled = true;
+    try {
+      try {
+        await updateProfile(currentUser, { displayName: fullName });
+      } catch (_) {}
+      const nowIso = new Date().toISOString();
+      const nowVi = new Date().toLocaleString("vi-VN");
+      const updated = {
+        ...(currentUserProfile || {}),
+        uid: currentUser.uid,
+        email: currentUser.email || "",
+        role: isCurrentUserAdmin ? "admin" : "citizen",
+        fullName,
+        phone,
+        householdNote,
+        address,
+        createdAt: currentUserProfile?.createdAt || nowIso,
+        createdAtLocal: currentUserProfile?.createdAtLocal || nowVi,
+        lastLoginAt: currentUserProfile?.lastLoginAt || nowIso,
+        lastLoginLocal: currentUserProfile?.lastLoginLocal || nowVi,
+        updatedAtLocal: nowVi
+      };
+      await update(ref(db, `users/${currentUser.uid}`), updated);
+      currentUserProfile = updated;
+      updateSignedInHeader();
+      await logAuthActivity(currentUser, updated, "profile_update");
+      if (els.profileStatus) els.profileStatus.textContent = "✅ Đã lưu thông tin nơi ở & liên hệ!";
+      setTimeout(() => els.profileModal?.classList.remove("open"), 700);
+    } catch (err) {
+      console.error("Cập nhật hồ sơ lỗi:", err);
+      if (els.profileStatus) els.profileStatus.textContent = "⚠️ Chưa lưu được vào Firebase (kiểm tra mạng hoặc Rules).";
+    } finally {
+      if (els.btnSaveProfile) els.btnSaveProfile.disabled = false;
+    }
+  });
+}
+
+if (els.btnViewUsers) {
+  els.btnViewUsers.addEventListener("click", () => {
+    if (!requireAdmin("viewUsersModal")) return;
+    els.usersModal?.classList.add("open");
+  });
+}
+if (els.btnCloseUsers) {
+  els.btnCloseUsers.addEventListener("click", () => els.usersModal?.classList.remove("open"));
+}
+if (els.tabAdminUsers && els.tabAdminAuthlogs) {
+  const switchAdminUsersTab = (showLogs) => {
+    els.tabAdminUsers.classList.toggle("active", !showLogs);
+    els.tabAdminAuthlogs.classList.toggle("active", showLogs);
+    if (els.panelAdminUsers) els.panelAdminUsers.hidden = showLogs;
+    if (els.panelAdminAuthlogs) els.panelAdminAuthlogs.hidden = !showLogs;
+  };
+  els.tabAdminUsers.addEventListener("click", () => switchAdminUsersTab(false));
+  els.tabAdminAuthlogs.addEventListener("click", () => switchAdminUsersTab(true));
+}
+if (els.inputSearchUsers) {
+  els.inputSearchUsers.addEventListener("input", () => {
+    renderAdminUsersTable(els.inputSearchUsers.value);
+    renderAdminAuthLogsTable(els.inputSearchUsers.value);
+  });
+}
+if (els.usersListTbody) {
+  els.usersListTbody.addEventListener("click", (e) => {
+    if (!requireAdmin("deleteUserProfile")) return;
+    const uid = e.target.getAttribute("data-del-user");
+    if (!uid || !db) return;
+    if (!confirm("Xóa hồ sơ người dùng này khỏi danh sách quản lý?")) return;
+    remove(ref(db, `users/${uid}`)).catch((err) => console.error("Xóa hồ sơ lỗi:", err));
+  });
+}
+if (els.btnExportUsersCsv) {
+  els.btnExportUsersCsv.addEventListener("click", () => {
+    if (!requireAdmin("exportUsersCsv")) return;
+    if (adminUsersCache.length === 0) return alert("Chưa có dữ liệu người dùng để xuất!");
+    const csvEscape = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const header = "Ho_ten,So_dien_thoai,Noi_o,Ghi_chu_ho,Email,Vai_tro,Ngay_dang_ky,Dang_nhap_cuoi,So_lan_DN\n";
+    const rows = adminUsersCache.map((u) => [
+      u.fullName || "",
+      u.phone || "",
+      u.address || "",
+      u.householdNote || "",
+      u.email || "",
+      u.role === "admin" ? "Quan tri" : "Nguoi dan",
+      u.createdAtLocal || "",
+      u.lastLoginLocal || "",
+      u.loginCount || 1
+    ].map(csvEscape).join(",")).join("\n");
+    const blob = new Blob(["\uFEFF" + header + rows], { type: "text/csv;charset=utf-8;" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `danh_sach_nguoi_dung_PWA_LINK_${Date.now()}.csv`;
+    link.click();
+  });
+}
+
 els.btnLogout.addEventListener("click", async () => {
-  if (!requireAdmin("logout")) return;
+  if (!currentUser) return;
+  const wasAdmin = isCurrentUserAdmin;
   els.btnLogout.disabled = true;
   try {
-    // Gửi lệnh dừng trước khi kết thúc phiên, tránh treo giao diện nếu mất mạng
-    const halt = haltAutoControlsOnExit(true);
+    // Nếu là Admin, gửi lệnh dừng robot trước khi kết thúc phiên
+    const halt = wasAdmin ? haltAutoControlsOnExit(true) : Promise.resolve();
     applyRoleUI(null);
     await Promise.race([halt, new Promise((resolve) => setTimeout(resolve, 1500))]);
     await signOut(auth);
+    showPopup("👋 Đã đăng xuất khỏi tài khoản.");
   } catch (err) {
     showPopup("Không thể kết thúc phiên. Vui lòng tải lại trang.");
     console.error(err);
@@ -1960,9 +2664,9 @@ async function initFirebase() {
       import(base + "firebase-auth.js")
     ]);
     const app = initializeApp(firebaseConfig);
-    ({ ref, onValue, set, push, remove } = database);
+    ({ ref, onValue, set, push, remove, get, update } = database);
     db = database.getDatabase(app);
-    ({ signInWithEmailAndPassword, signOut } = authentication);
+    ({ signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile, signOut } = authentication);
 
     // Giữ phiên đăng nhập Admin ổn định qua F5 / chuyển tab (chỉ về Khách khi bấm Đăng xuất)
     auth = authentication.initializeAuth(app, {

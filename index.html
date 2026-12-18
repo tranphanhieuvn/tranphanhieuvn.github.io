@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#081522" />
-  <link rel="manifest" href="manifest.json?v=16" />
-  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=16" />
-  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=16" />
-  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=16" />
+  <link rel="manifest" href="manifest.json?v=17" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=17" />
+  <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png?v=17" />
+  <link rel="apple-touch-icon" sizes="512x512" href="icon-512.png?v=17" />
   <title>ROBOT PWA-LINK | Giám sát Sạt lở &amp; Ngập lụt Cao Bằng</title>
 
   <!-- Chart.js cho biểu đồ cảm biến thời gian thực -->
@@ -24,7 +24,7 @@
       --gap:clamp(12px,1.25vw,20px);
     }
     * { box-sizing:border-box }
-    body:not(.role-admin) .admin-only, .role-admin .guest, .role-admin #btn-admin-login, [hidden] { display:none!important }
+    body:not(.role-admin) .admin-only, body:not(.is-signed-in) .auth-only, body.is-signed-in #btn-admin-login, body.is-signed-in .guest, [hidden] { display:none!important }
     body {
       margin:0; padding:0 clamp(14px,3.8vw,68px) 98px; color:var(--text);
       overflow-x:clip;
@@ -386,23 +386,64 @@
     .sos-call-btn.medical { background:#0284c7; border-color:#38bdf8; }
     .sos-call-btn small { font-weight:500; opacity:0.9; font-size:12px; }
 
-    #auth-overlay { border:0; border-radius:18px; background:transparent; padding:0; width:min(400px,92vw); color:var(--text) }
+    #auth-overlay { border:0; border-radius:18px; background:transparent; padding:0; width:min(470px,94vw); max-height:92dvh; overflow:auto; color:var(--text) }
     #auth-overlay::backdrop { background:#030c19bf; backdrop-filter:blur(9px) }
     .auth-card {
       background:var(--surface); border:1px solid var(--border); border-radius:18px;
-      width:100%; padding:24px; box-shadow:0 24px 60px rgba(0,0,0,0.6);
+      width:100%; padding:22px; box-shadow:0 24px 60px rgba(0,0,0,0.6);
     }
     .auth-card h2 { margin:0 0 6px; font-size:20px; }
-    .auth-card p { margin:0 0 18px; font-size:13px; color:var(--muted); }
-    .auth-field { margin-bottom:12px; }
+    .auth-card p { margin:0 0 14px; font-size:13px; color:var(--muted); }
+    .auth-tabs,.modal-tabs {
+      display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:14px; padding:4px;
+      border-radius:12px; background:rgba(9,19,33,0.75); border:1px solid rgba(148,163,184,0.18);
+    }
+    .auth-tabs button,.modal-tabs button {
+      min-height:36px; border:0; background:transparent; color:var(--muted); border-radius:9px; font-weight:650;
+    }
+    .auth-tabs button.active,.modal-tabs button.active {
+      background:linear-gradient(125deg,#106597,#1748a2); color:#fff; box-shadow:0 4px 12px rgba(14,165,233,0.22);
+    }
+    .auth-grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+    .auth-field { margin-bottom:11px; }
     .auth-field label { display:block; font-size:12px; color:var(--muted); margin-bottom:5px; }
     .auth-field input {
       width:100%; background:#0f172a; color:var(--text); border:1px solid var(--border);
-      border-radius:10px; padding:10px 12px; font-size:14px;
+      border-radius:10px; padding:10px 12px; font-size:14px; color-scheme:dark;
     }
+    .auth-field input:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 2px rgba(92,219,253,0.2); }
+    .auth-hint { font-size:11.5px; color:var(--muted); margin:-4px 0 10px; line-height:1.45; }
     .auth-actions { display:flex; gap:10px; margin-top:14px; }
     .auth-actions button { flex:1; padding:10px 12px; }
-    .auth-error { margin-top:10px; font-size:12.5px; color:#f87171; min-height:18px; }
+    .auth-error { margin-top:10px; font-size:12.5px; color:#f87171; min-height:18px; line-height:1.45; }
+    .auth-success { margin-top:10px; font-size:12.5px; color:var(--safe); min-height:18px; line-height:1.45; }
+
+    /* Admin Users & History Modal */
+    .modal-box.xl { max-width:960px; }
+    .user-stats-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-bottom:12px; }
+    .user-stat-card {
+      padding:11px 13px; border-radius:12px;
+      background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.2);
+    }
+    .user-stat-card small { display:block; font-size:11.5px; color:var(--muted); }
+    .user-stat-card strong { font-size:20px; color:#f0f7ff; display:block; margin-top:2px; }
+    .users-toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; align-items:center; }
+    .users-toolbar input {
+      flex:1 1 220px; min-width:180px; background:#0f172a; color:var(--text);
+      border:1px solid var(--border); border-radius:10px; padding:9px 12px; font-size:13px;
+    }
+    .users-notice {
+      margin-bottom:10px; padding:10px 12px; border-radius:10px; font-size:12.5px; line-height:1.45;
+      background:rgba(245,158,11,0.12); border:1px solid rgba(251,191,36,0.35); color:#fde68a;
+    }
+    .tag-reg { background:rgba(34,197,94,0.2); color:#4ade80; }
+    .tag-login { background:rgba(56,189,248,0.2); color:#38bdf8; }
+    .tag-edit { background:rgba(245,158,11,0.2); color:#fbbf24; }
+    .tag-admin { background:rgba(239,68,68,0.22); color:#fca5a5; }
+    .tag-citizen { background:rgba(16,185,129,0.2); color:#6ee7b7; }
+    .cell-sub { display:block; font-size:11.5px; color:var(--muted); margin-top:2px; white-space:normal; max-width:240px; }
+    .phone-link { color:#7dd3fc; text-decoration:none; font-weight:650; }
+    .phone-link:hover { text-decoration:underline; }
 
     /* Responsive Tablet (iPad 820–1366px) & Mobile (320–740px) */
     @media(max-width:1320px) { #user-email-badge { display:none } .tools strong { margin-right:auto } }
@@ -433,7 +474,7 @@
       .header-actions button { padding:8px 10px }
       .btn-apk { width:100%; padding:8px 10px; font-size:12.5px }
       .apk-ext { display:none }
-      .install-grid { grid-template-columns:1fr }
+      .install-grid,.auth-grid-2,.user-stats-grid { grid-template-columns:1fr }
       .brand img { width:44px; height:44px }
       h1 { font-size:18.5px }
       .sub { font-size:12px }
@@ -478,7 +519,7 @@
   <div class="container">
     <header>
       <div class="brand">
-        <img src="icon-192.png?v=16" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
+        <img src="icon-192.png?v=17" width="52" height="52" alt="Logo ROBOT PWA-LINK" />
         <div>
           <h1>ROBOT <span>PWA-LINK</span></h1>
           <div class="sub">Cảnh báo sạt lở và ngập lụt vùng cao</div>
@@ -494,8 +535,10 @@
           <a id="btn-download-apk" href="./PWA-LINK.apk" download="PWA-LINK.apk" class="btn-apk" title="Tải APK để cài lên điện thoại Android.">📥 <span>Tải ứng dụng Android <span class="apk-ext">(APK)</span></span></a>
           <span class="apk-meta">Phiên bản 1.0.0 • ~1.8 MB</span>
         </div>
-        <button id="btn-admin-login" class="btn-primary" aria-haspopup="dialog">🔐 Đăng nhập Quản trị</button>
-        <button id="btn-logout" class="admin-only">Đăng xuất</button>
+        <button id="btn-admin-login" class="btn-primary" aria-haspopup="dialog">👤 Đăng nhập / Đăng ký</button>
+        <span id="user-profile-pill" class="pill pill-online auth-only">👤 Người dân</span>
+        <button id="btn-edit-profile" class="auth-only" title="Cập nhật họ tên, số điện thoại và nơi ở">✏️ Hồ sơ</button>
+        <button id="btn-logout" class="auth-only">Đăng xuất</button>
       </div>
     </header>
 
@@ -503,6 +546,7 @@
       <strong id="role-banner">👑 Chế độ Quản trị viên</strong>
       <span id="user-email-badge"></span>
       <button id="btn-view-sos" class="btn-danger admin-only">🚨 Xem danh sách SOS</button>
+      <button id="btn-view-users" class="btn-primary admin-only">👥 Quản lý Người dùng (<span id="users-count-badge">0</span>)</button>
       <button id="btn-trigger-landslide" class="btn-danger admin-only" title="Giả lập cảnh báo sạt lở khẩn cấp để kiểm tra còi, giọng nói và bản đồ">⚠️ KÍCH HOẠT CẢNH BÁO SẠT LỞ</button>
       <button id="btn-test-voice" class="admin-only" title="Kiểm tra loa và kích hoạt Web Speech API">🎙️ Thử giọng</button>
       <button id="btn-toggle-demo" class="admin-only" title="Chuyển giữa Firebase thật và dữ liệu mô phỏng demo">⚡ Bật Mô phỏng</button>
@@ -532,7 +576,7 @@
       </div>
       <div class="station">
         <strong><svg aria-hidden="true" class="ico" viewBox="0 0 24 24"><path d="M19 10q0 4-7 12Q5 14 5 10a7 7 0 1 1 14 0M14.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"/></svg> Quảng Uyên, Cao Bằng</strong>
-        <div><span class="guest">Khách / Người dân · </span><time id="live-clock">--:--:--</time></div>
+        <div><span class="guest">Khách / Người dân · </span><span id="station-user-label" class="auth-only"></span><time id="live-clock">--:--:--</time></div>
       </div>
     </section>
 
@@ -820,7 +864,7 @@
           <thead>
             <tr>
               <th>Thời gian</th>
-              <th>Người gửi</th>
+              <th>Người gửi / Liên hệ</th>
               <th>Tọa độ</th>
               <th>Thao tác</th>
             </tr>
@@ -831,20 +875,146 @@
     </div>
   </div>
 
-  <!-- MÀN HÌNH ĐĂNG NHẬP QUẢN TRỊ -->
-  <dialog id="auth-overlay" aria-label="Đăng nhập Quản trị">
+  <!-- MODAL QUẢN LÝ NGƯỜI DÙNG & LỊCH SỬ ĐĂNG KÝ / ĐĂNG NHẬP (CHỈ ADMIN) -->
+  <div id="users-modal" class="modal-backdrop admin-only">
+    <div class="modal-box xl">
+      <div class="modal-header">
+        <h2>👥 Quản lý Người dùng &amp; Lịch sử ĐK / ĐN (Quản trị)</h2>
+        <button id="btn-close-users">✖ Đóng</button>
+      </div>
+      <div id="users-admin-notice" class="users-notice" hidden></div>
+      <div class="user-stats-grid">
+        <div class="user-stat-card">
+          <small>Tổng tài khoản</small>
+          <strong id="stat-total-users">0</strong>
+        </div>
+        <div class="user-stat-card">
+          <small>Người dân đã đăng ký</small>
+          <strong id="stat-citizen-users">0</strong>
+        </div>
+        <div class="user-stat-card">
+          <small>Lượt đăng ký / đăng nhập</small>
+          <strong id="stat-total-auth-logs">0</strong>
+        </div>
+      </div>
+      <div class="modal-tabs" role="tablist">
+        <button type="button" id="tab-admin-users" class="active">👤 Danh sách Cư dân</button>
+        <button type="button" id="tab-admin-authlogs">🕒 Lịch sử ĐK &amp; ĐN</button>
+      </div>
+      <div class="users-toolbar">
+        <input id="input-search-users" type="search" placeholder="🔍 Tìm theo họ tên, SĐT, nơi ở hoặc email..." />
+        <button id="btn-export-users-csv" type="button" class="btn-primary">📥 Xuất CSV Người dùng</button>
+      </div>
+      <div id="panel-admin-users" class="table-wrap" style="max-height:380px;">
+        <table>
+          <thead>
+            <tr>
+              <th>Họ và tên</th>
+              <th>Số điện thoại</th>
+              <th>Nơi ở &amp; Hộ gia đình</th>
+              <th>Email &amp; Vai trò</th>
+              <th>Đăng ký / Hoạt động cuối</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="users-list-tbody"></tbody>
+        </table>
+      </div>
+      <div id="panel-admin-authlogs" class="table-wrap" style="max-height:380px;" hidden>
+        <table>
+          <thead>
+            <tr>
+              <th>Thời gian</th>
+              <th>Hành động</th>
+              <th>Họ tên &amp; Email</th>
+              <th>SĐT &amp; Nơi ở</th>
+              <th>Thiết bị</th>
+            </tr>
+          </thead>
+          <tbody id="auth-logs-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL HỒ SƠ CÁ NHÂN (NGƯỜI DÂN & QUẢN TRỊ ĐÃ ĐĂNG NHẬP) -->
+  <div id="profile-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h2>✏️ Hồ sơ Người dùng</h2>
+        <button id="btn-close-profile">✖ Đóng</button>
+      </div>
+      <p id="profile-email-display" class="meta" style="margin:0 0 12px;"></p>
+      <form id="profile-form">
+        <div class="auth-field">
+          <label for="profile-fullname">Họ và tên *</label>
+          <input id="profile-fullname" type="text" required minlength="2" maxlength="60" placeholder="VD: Nguyễn Văn A" />
+        </div>
+        <div class="auth-grid-2">
+          <div class="auth-field">
+            <label for="profile-phone">Số điện thoại *</label>
+            <input id="profile-phone" type="tel" required placeholder="VD: 0912345678" />
+          </div>
+          <div class="auth-field">
+            <label for="profile-household">Số người / Ghi chú hộ</label>
+            <input id="profile-household" type="text" maxlength="80" placeholder="VD: 4 người, có người già" />
+          </div>
+        </div>
+        <div class="auth-field">
+          <label for="profile-address">Nơi ở / Địa chỉ hiện tại *</label>
+          <input id="profile-address" type="text" required minlength="4" maxlength="160" placeholder="Thôn/Tổ, Xã/Thị trấn, Huyện, Tỉnh..." />
+        </div>
+        <div class="auth-actions">
+          <button id="btn-save-profile" type="submit" class="btn-primary">💾 Lưu thông tin</button>
+        </div>
+        <div id="profile-status" class="auth-success" role="status"></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MÀN HÌNH ĐĂNG NHẬP & ĐĂNG KÝ TÀI KHOẢN (NGƯỜI DÂN + QUẢN TRỊ) -->
+  <dialog id="auth-overlay" aria-label="Đăng nhập hoặc Đăng ký PWA-LINK">
     <div class="auth-card">
-      <h2>🔐 Đăng nhập Quản trị</h2>
-      <p>Dùng tài khoản quản trị của trạm để điều khiển robot.</p>
+      <h2 id="auth-modal-title">👤 Tài khoản PWA-LINK</h2>
+      <p id="auth-modal-subtitle">Đăng nhập hoặc đăng ký để lưu tên, số điện thoại và nơi ở hỗ trợ cứu hộ SOS nhanh chóng.</p>
+      <div class="auth-tabs" role="tablist">
+        <button type="button" id="tab-auth-login" class="active">🔑 Đăng nhập</button>
+        <button type="button" id="tab-auth-register">📝 Đăng ký</button>
+      </div>
       <form id="auth-form">
-        <div class="auth-field">
-          <label for="auth-email">Email</label>
-          <input id="auth-email" type="email" required autocomplete="email" autofocus placeholder="Nhập email quản trị..." />
+        <div id="auth-register-fields" hidden>
+          <div class="auth-field">
+            <label for="auth-fullname">Họ và tên *</label>
+            <input id="auth-fullname" type="text" maxlength="60" autocomplete="name" placeholder="VD: Nông Văn An" />
+          </div>
+          <div class="auth-grid-2">
+            <div class="auth-field">
+              <label for="auth-phone">Số điện thoại *</label>
+              <input id="auth-phone" type="tel" autocomplete="tel" placeholder="VD: 0912345678" />
+            </div>
+            <div class="auth-field">
+              <label for="auth-household">Thông tin hộ gia đình</label>
+              <input id="auth-household" type="text" maxlength="80" placeholder="VD: 4 người, có trẻ nhỏ" />
+            </div>
+          </div>
+          <div class="auth-field">
+            <label for="auth-address">Nơi ở / Địa chỉ chi tiết *</label>
+            <input id="auth-address" type="text" maxlength="160" autocomplete="street-address" placeholder="Tổ/Thôn, Xã/Thị trấn Quảng Uyên, Cao Bằng" />
+          </div>
         </div>
         <div class="auth-field">
-          <label for="auth-password">Mật khẩu</label>
-          <input id="auth-password" type="password" autocomplete="current-password" required minlength="6" placeholder="Nhập mật khẩu..." />
+          <label for="auth-email">Email *</label>
+          <input id="auth-email" type="email" required autocomplete="email" autofocus placeholder="Nhập email của bạn..." />
         </div>
+        <div class="auth-field">
+          <label for="auth-password">Mật khẩu *</label>
+          <input id="auth-password" type="password" autocomplete="current-password" required minlength="6" placeholder="Tối thiểu 6 ký tự" />
+        </div>
+        <div id="auth-confirm-wrap" class="auth-field" hidden>
+          <label for="auth-password-confirm">Nhập lại mật khẩu *</label>
+          <input id="auth-password-confirm" type="password" autocomplete="new-password" minlength="6" placeholder="Nhập lại mật khẩu..." />
+        </div>
+        <div class="auth-hint" id="auth-mode-hint">Người dân đăng ký để lưu thông tin nơi ở khi gửi SOS; Quản trị viên đăng nhập bằng tài khoản trạm.</div>
         <div class="auth-actions">
           <button id="btn-login" type="submit" class="btn-primary">Đăng nhập</button>
           <button id="btn-close-auth" type="button">Quay lại</button>
@@ -854,7 +1024,7 @@
     </div>
   </dialog>
 
-  <script type="module" src="firebase.js?v=16"></script>
+  <script type="module" src="firebase.js?v=17"></script>
   <script>
     // Đăng ký Service Worker (chỉ chạy trên HTTPS hoặc localhost) để cài PWA/APK ổn định
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
@@ -867,7 +1037,7 @@
             location.reload();
           }
         });
-        navigator.serviceWorker.register("sw.js?v=16").then((reg) => {
+        navigator.serviceWorker.register("sw.js?v=17").then((reg) => {
           reg.update().catch(() => {});
         }).catch(() => {});
       });
