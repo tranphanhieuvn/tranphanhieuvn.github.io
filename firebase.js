@@ -251,8 +251,10 @@ const els = {
   btnViewSos: document.getElementById("btn-view-sos"),
   btnTriggerLandslide: document.getElementById("btn-trigger-landslide"),
   btnToggleVoice: document.getElementById("btn-toggle-voice"),
+  btnToggleNotify: document.getElementById("btn-toggle-notify"),
   btnTestVoice: document.getElementById("btn-test-voice"),
   voiceWarningNotice: document.getElementById("voice-warning-notice"),
+  notifyStatusNotice: document.getElementById("notify-status-notice"),
   btnLogout: document.getElementById("btn-logout"),
   popup: document.getElementById("popup-alert"),
   cardWater: document.getElementById("card-water"),
@@ -596,6 +598,250 @@ if (els.btnToggleVoice) {
     els.btnToggleVoice.className = voiceEnabled ? "btn-success" : "";
     if (!voiceEnabled && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
+    }
+  });
+}
+
+// ===================== 4c. THÔNG BÁO ĐẨY CỤC BỘ (WEB NOTIFICATION API + SERVICE WORKER) =====================
+const NOTIFY_STORAGE_KEY = "pwa_link_notify_enabled";
+const NOTIFY_COOLDOWN_MS = 25000; // Chống spam 25 giây cho cùng loại cảnh báo
+const notifyState = {
+  enabled: false,
+  lastLevel: "",
+  lastReasonKey: "",
+  lastSentByTag: {}
+};
+
+function isLocalNotifySupported() {
+  return typeof window !== "undefined" && "Notification" in window;
+}
+
+function readNotifyPref() {
+  try {
+    return localStorage.getItem(NOTIFY_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveNotifyPref(on) {
+  try {
+    localStorage.setItem(NOTIFY_STORAGE_KEY, on ? "1" : "0");
+  } catch {
+    // Bỏ qua nếu trình duyệt chặn localStorage
+  }
+}
+
+function showNotifyNotice(msg, show = true) {
+  if (!els.notifyStatusNotice) return;
+  els.notifyStatusNotice.textContent = msg || "";
+  els.notifyStatusNotice.style.display = (show && msg) ? "block" : "none";
+}
+
+function updateNotifyButtonUI() {
+  if (!els.btnToggleNotify) return;
+  const supported = isLocalNotifySupported();
+  const granted = supported && Notification.permission === "granted";
+  const active = Boolean(notifyState.enabled && granted);
+  els.btnToggleNotify.textContent = active ? "🔔 Thông báo: BẬT" : "🔔 Thông báo: TẮT";
+  els.btnToggleNotify.setAttribute("aria-pressed", String(active));
+  els.btnToggleNotify.classList.toggle("is-on", active);
+}
+
+async function ensureSwRegistrationForNotify() {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return null;
+  try {
+    let reg = await navigator.serviceWorker.getRegistration();
+    if (!reg && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+      reg = await navigator.serviceWorker.register("sw.js?v=32");
+    }
+    return reg || (await navigator.serviceWorker.ready.catch(() => null));
+  } catch {
+    return null;
+  }
+}
+
+async function dispatchLocalNotification(title, body, opts = {}) {
+  if (!isLocalNotifySupported() || Notification.permission !== "granted") return false;
+  const payload = {
+    body: String(body || ""),
+    icon: "./icon-192.png",
+    badge: "./icon-192.png",
+    tag: String(opts.tag || "pwa-link-alert"),
+    renotify: Boolean(opts.renotify),
+    requireInteraction: Boolean(opts.requireInteraction),
+    data: { url: "./index.html" }
+  };
+
+  const tabHiddenOrUnfocused = (typeof document !== "undefined")
+    && (Boolean(document.hidden) || (typeof document.hasFocus === "function" && !document.hasFocus()));
+
+  try {
+    const reg = await ensureSwRegistrationForNotify();
+    if (reg && typeof reg.showNotification === "function" && (tabHiddenOrUnfocused || opts.preferSw !== false)) {
+      await reg.showNotification(title, payload);
+      return true;
+    }
+  } catch {
+    // Rơi về new Notification nếu SW chưa sẵn sàng
+  }
+
+  try {
+    const n = new Notification(title, payload);
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch {
+        // Bỏ qua nếu trình duyệt chặn focus
+      }
+      n.close();
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildNotifySummary(fusion, params) {
+  const parts = [];
+  if (params && params.isWaterDanger) parts.push("Ngập nước");
+  if (params && params.isSoilDanger) parts.push(`Đất bão hòa (${params.soil}%)`);
+  else if (params && params.isSoilWarn) parts.push(`Đất ẩm cao (${params.soil}%)`);
+  if (params && params.isCollapseConfirmed) parts.push("Xác nhận sập gầm");
+  else if (params && params.isVibDanger) parts.push(`Rung mạnh (${Number(params.accel || 0).toFixed(2)} m/s²)`);
+  if (params && params.isAiDanger) parts.push(params.aiNote ? `AI: ${params.aiNote}` : "AI xác nhận nguy hiểm");
+  if (fusion && fusion.pendingCam && !parts.length) parts.push("Camera AI nghi ngờ (chờ cảm biến)");
+  if (!parts.length && fusion && fusion.detail) return fusion.detail;
+  const scoreTxt = fusion && Number.isFinite(fusion.score) ? ` (${fusion.score}/100)` : "";
+  return `${parts.join(" + ")}${scoreTxt}`;
+}
+
+function evaluateLocalPushNotification(level, reasonKey, summaryText, nowMs = Date.now(), isRecoveryAllowed = true) {
+  const normLevel = level === "danger" ? "danger" : (level === "warn" ? "warn" : "safe");
+  const prevLevel = notifyState.lastLevel;
+  const prevReason = notifyState.lastReasonKey;
+
+  if (!notifyState.enabled || !isLocalNotifySupported() || Notification.permission !== "granted") {
+    notifyState.lastLevel = normLevel;
+    notifyState.lastReasonKey = reasonKey;
+    return false;
+  }
+
+  if (normLevel === "danger" || normLevel === "warn") {
+    const tag = `pwa-link-${normLevel}-${reasonKey || "general"}`;
+    const stateChanged = normLevel !== prevLevel;
+    const reasonChanged = reasonKey !== prevReason;
+    const lastSent = notifyState.lastSentByTag[tag] || 0;
+    const cooldownPassed = (nowMs - lastSent) >= NOTIFY_COOLDOWN_MS;
+
+    if (stateChanged || reasonChanged || cooldownPassed) {
+      const title = normLevel === "danger"
+        ? "CẢNH BÁO PWA-LINK: NGUY HIỂM"
+        : "CẢNH BÁO PWA-LINK: CHÚ Ý";
+      dispatchLocalNotification(title, summaryText, {
+        tag,
+        renotify: stateChanged || reasonChanged,
+        requireInteraction: normLevel === "danger",
+        preferSw: true
+      });
+      notifyState.lastSentByTag[tag] = nowMs;
+      notifyState.lastLevel = normLevel;
+      notifyState.lastReasonKey = reasonKey;
+      return true;
+    }
+    notifyState.lastLevel = normLevel;
+    notifyState.lastReasonKey = reasonKey;
+    return false;
+  }
+
+  // Khi quay về AN TOÀN từ NGUY HIỂM: gửi tối đa 1 thông báo hồi phục (chống spam 25s)
+  if (isRecoveryAllowed && normLevel === "safe" && prevLevel === "danger") {
+    const tag = "pwa-link-safe-recovery";
+    const lastSent = notifyState.lastSentByTag[tag] || 0;
+    if ((nowMs - lastSent) >= NOTIFY_COOLDOWN_MS) {
+      dispatchLocalNotification("PWA-LINK: Đã trở lại AN TOÀN", "Các thông số cảm biến đã về ngưỡng bình thường.", {
+        tag,
+        requireInteraction: false,
+        preferSw: true
+      });
+      notifyState.lastSentByTag[tag] = nowMs;
+    }
+  }
+  notifyState.lastLevel = normLevel;
+  notifyState.lastReasonKey = "";
+  return false;
+}
+
+// Khởi tạo trạng thái ban đầu từ localStorage + quyền Notification hiện tại
+if (isLocalNotifySupported()) {
+  if (Notification.permission === "granted" && readNotifyPref()) {
+    notifyState.enabled = true;
+  } else if (Notification.permission === "denied") {
+    notifyState.enabled = false;
+    saveNotifyPref(false);
+    showNotifyNotice("Quyền thông báo đang bị chặn. Vào Cài đặt trình duyệt/ứng dụng → Quyền thông báo → Cho phép để nhận cảnh báo.");
+  }
+}
+updateNotifyButtonUI();
+
+if (els.btnToggleNotify) {
+  els.btnToggleNotify.addEventListener("click", async () => {
+    if (!isLocalNotifySupported()) {
+      showNotifyNotice("Trình duyệt không hỗ trợ thông báo cục bộ.");
+      showPopup("Trình duyệt không hỗ trợ thông báo cục bộ.");
+      updateNotifyButtonUI();
+      return;
+    }
+
+    if (notifyState.enabled && Notification.permission === "granted") {
+      notifyState.enabled = false;
+      saveNotifyPref(false);
+      updateNotifyButtonUI();
+      showNotifyNotice("Đã tắt thông báo cảnh báo cục bộ.");
+      showPopup("🔕 Đã tắt thông báo cảnh báo.");
+      return;
+    }
+
+    if (Notification.permission === "denied") {
+      notifyState.enabled = false;
+      saveNotifyPref(false);
+      updateNotifyButtonUI();
+      const helpMsg = "Thông báo đang bị từ chối. Hãy mở Cài đặt trình duyệt/Android → Thông báo → Cho phép cho robotpwalink.online.";
+      showNotifyNotice(helpMsg);
+      showPopup(helpMsg);
+      return;
+    }
+
+    let permission = Notification.permission;
+    if (permission === "default") {
+      try {
+        permission = await Notification.requestPermission();
+      } catch {
+        permission = "denied";
+      }
+    }
+
+    if (permission === "granted") {
+      notifyState.enabled = true;
+      saveNotifyPref(true);
+      await ensureSwRegistrationForNotify();
+      updateNotifyButtonUI();
+      showNotifyNotice("Đã bật thông báo cảnh báo cục bộ trên thiết bị này.", true);
+      showPopup("🔔 Đã bật thông báo cảnh báo");
+      dispatchLocalNotification("PWA-LINK: Thông báo đã sẵn sàng", "Đã bật thông báo cảnh báo cục bộ trên thiết bị.", {
+        tag: "pwa-link-enabled",
+        requireInteraction: false
+      });
+    } else if (permission === "denied") {
+      notifyState.enabled = false;
+      saveNotifyPref(false);
+      updateNotifyButtonUI();
+      showNotifyNotice("Bạn đã chặn thông báo. Vào Cài đặt trình duyệt/ứng dụng → Quyền thông báo để bật lại.");
+    } else {
+      notifyState.enabled = false;
+      saveNotifyPref(false);
+      updateNotifyButtonUI();
+      showNotifyNotice("Chưa cấp quyền thông báo. Bấm lại nút 'Bật thông báo' khi sẵn sàng.");
     }
   });
 }
@@ -1068,6 +1314,16 @@ function renderTelemetry(data) {
     alertSpamState.lastDangerKey = "";
     alertSpamState.lastDangerPopupMs = 0;
   }
+
+  // Thông báo đẩy cục bộ (Web Notification API + Service Worker, không qua bên thứ ba)
+  const notifyLevel = (status === "DANGER" || isDanger) ? "danger" : ((fusion.level === "warn" || status === "WARNING") ? "warn" : "safe");
+  const notifyReasonKey = [
+    isWaterDanger ? "W" : "",
+    isSoilDanger ? "SD" : (isSoilWarn ? "SW" : ""),
+    isCollapseConfirmed ? "VC" : (isVibDanger ? "VD" : ""),
+    isAiDanger ? (isPersonNote ? "AP" : "AH") : (fusion.pendingCam ? "AC" : "")
+  ].filter(Boolean).join("_");
+  evaluateLocalPushNotification(notifyLevel, notifyReasonKey, buildNotifySummary(fusion, fusionParams), nowMs, true);
 
   // Cập nhật biểu đồ & bảng lịch sử (Việt hóa hoàn toàn; chưa có độ ẩm đất thì hiện --, không hiện --%)
   const statusVi = toViStatus(status);
@@ -1780,11 +2036,17 @@ function updateStandbyFusionChips() {
     els.fusionScoreBadge.textContent = "80/100 · Khẩn cấp";
     if (els.fusionBarFill) els.fusionBarFill.style.width = "80%";
     if (els.fusionFormulaNote) els.fusionFormulaNote.textContent = "🚨 Có cảnh báo khẩn cấp được kích hoạt trực tiếp — Đang chờ gói đo mới từ trạm ESP32.";
+    if (typeof evaluateLocalPushNotification === "function") {
+      evaluateLocalPushNotification("danger", manualLandslideAlert ? "MANUAL" : "AI_STANDBY", liveState.aiNote || "Cảnh báo khẩn cấp từ trạm hoặc AI Camera (80/100)", Date.now(), false);
+    }
   } else if (typeof tmFusionPending !== "undefined" && tmFusionPending) {
     els.fusionScoreBadge.textContent = "38/100 · Theo dõi";
     if (els.fusionBarFill) els.fusionBarFill.style.width = "38%";
     if (els.fusionFormulaNote) {
       els.fusionFormulaNote.textContent = `🛡️ Đã chặn báo động giả (38/100): ${tmFusionSuspectNote || "Camera AI nghi ngờ"} nhưng trạm cảm biến chưa xác nhận → Giữ mức CHÚ Ý, không hú còi.`;
+    }
+    if (typeof evaluateLocalPushNotification === "function") {
+      evaluateLocalPushNotification("warn", "AI_PENDING", tmFusionSuspectNote || "Camera AI nghi ngờ — đang chờ cảm biến xác nhận (38/100)", Date.now(), false);
     }
   } else {
     els.fusionScoreBadge.textContent = "--/100 · Chờ trạm";

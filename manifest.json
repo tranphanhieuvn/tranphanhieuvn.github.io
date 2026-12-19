@@ -6,6 +6,9 @@
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
+  "display_override": [
+    "standalone"
+  ],
   "orientation": "any",
   "background_color": "#06101d",
   "theme_color": "#081522",
@@ -26,6 +29,34 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Giám sát trực tiếp",
+      "short_name": "Giám sát",
+      "description": "Mở bảng theo dõi cảm biến và trạng thái Sensor Fusion",
+      "url": "./index.html",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Bản đồ & SOS",
+      "short_name": "SOS",
+      "description": "Mở bản đồ sơ tán và nút gửi SOS khẩn cấp",
+      "url": "./index.html#map",
+      "icons": [
+        {
+          "src": "./icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
     }
   ]
 }

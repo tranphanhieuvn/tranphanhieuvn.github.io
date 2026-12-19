@@ -2,15 +2,15 @@
  * - Chỉ cache các file giao diện cùng origin (network-first: luôn lấy bản mới nhất khi có mạng).
  * - KHÔNG chặn Firebase, CDN, OSRM, tile bản đồ, luồng camera, file .apk hoặc /.well-known/assetlinks.json (đi thẳng ra mạng).
  */
-const CACHE_NAME = "pwa-link-v31";
+const CACHE_NAME = "pwa-link-v32";
 const SHELL_PATHS = ["", "index.html", "firebase.js", "manifest.json", "icon-192.png", "icon-512.png"];
 const SHELL = [
   "./",
   "./index.html",
-  "./firebase.js?v=31",
-  "./manifest.json?v=31",
-  "./icon-192.png?v=31",
-  "./icon-512.png?v=31"
+  "./firebase.js?v=32",
+  "./manifest.json?v=32",
+  "./icon-192.png?v=32",
+  "./icon-512.png?v=32"
 ];
 const BASE_PATHNAME = new URL("./", self.location.href).pathname;
 const ALLOWED_PATHNAMES = new Set(SHELL_PATHS.map((p) => BASE_PATHNAME + p));
@@ -47,5 +47,24 @@ self.addEventListener("fetch", (event) => {
         return res;
       })
       .catch(() => caches.match(req).then((hit) => hit || (req.mode === "navigate" ? caches.match("./index.html") : Response.error())))
+  );
+});
+
+// Nhấn vào thông báo đẩy cục bộ: focus lại tab WebApp/APK đang mở hoặc mở trang chính
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) ? event.notification.data.url : "./index.html";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ("focus" in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
   );
 });
